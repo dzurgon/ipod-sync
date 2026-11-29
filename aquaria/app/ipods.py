@@ -36,7 +36,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import config, folder_art, indexer, playlists, plays, state, tags
+from . import config, folder_art, indexer, moves, playlists, plays, state, tags
 from .indexer import IMAGE_EXTS
 from .accounts import require_user
 from .parser import parse_genre
@@ -471,6 +471,7 @@ def _track_for_ipod_path(path: str):
     rel = _ROCKBOX_VOLUME.sub("", path)
     prefix = f"/{IPOD_MUSIC_DIR}/"
     rel = rel[len(prefix):] if rel.startswith(prefix) else rel.lstrip("/")
+    rel = moves.current_path(state.conn, rel)            # renamed on the server since the iPod synced
     q = "SELECT rel_path, artist, album, title, track_no FROM tracks WHERE "
     row = state.conn.execute(q + "rel_path=?", (rel,)).fetchone()
     tail = "/" + "/".join(rel.split("/")[-3:])

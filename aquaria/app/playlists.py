@@ -124,9 +124,19 @@ def _read_lines(path: Path) -> list[str]:
     return [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")]
 
 
+def _current(conn, line: str) -> str:
+    """A path from before a folder was moved/renamed (moves.py), as it is now — when that's a track."""
+    from .moves import current_path
+    cur = current_path(conn, line)
+    if cur != line and conn.execute("SELECT 1 FROM tracks WHERE rel_path=?", (cur,)).fetchone():
+        return cur
+    return line
+
+
 def _set_items(conn, playlist_id: int, lines: list[str]) -> None:
     conn.execute("DELETE FROM playlist_items WHERE playlist_id=?", (playlist_id,))
     for pos, line in enumerate(lines):
+        line = _current(conn, line)
         tid, flag = resolve_line(conn, line)
         conn.execute(
             "INSERT INTO playlist_items(playlist_id, position, raw_line, track_id, resolved) "

@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import accounts, config, folder_art, indexer, ipods, library, nucos, playlists, plays, state
+from . import accounts, config, folder_art, indexer, ipods, library, moves, nucos, playlists, plays, state
 from .accounts import current_user, require_user
 from .indexer import IMAGE_EXTS
 
@@ -575,6 +575,28 @@ def nucos_backfill(body: Backfill, user: dict = Depends(require_user)):
 @app.get("/api/plays")
 def my_plays(limit: int = 50, user: dict = Depends(require_user)):
     return {"plays": plays.recent(conn, user["id"], max(1, min(limit, 500)))}
+
+
+# ── Moving / renaming library folders ─────────────────────────────────────────
+
+class MoveFolder(BaseModel):
+    src: str
+    dst: str
+
+
+@app.post("/api/library/move", dependencies=[Depends(require_user)])
+def move_folder(body: MoveFolder):
+    """Rename or move an album / artist / genre folder. Playlists that point into it are
+    rewritten (lines and .m3u files); old paths keep resolving (moves.current_path)."""
+    with write_lock:
+        try:
+            r = moves.move(conn, config.MUSIC_ROOT, body.src, body.dst)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except OSError as e:
+            raise HTTPException(500, f"couldn't move it: {e}")
+        indexer.scan(conn, config.MUSIC_ROOT)      # artist / album names follow the new folder names
+    return r | {"message": moves.describe(r)}
 
 
 # ── Scan ─────────────────────────────────────────────────────────────────────

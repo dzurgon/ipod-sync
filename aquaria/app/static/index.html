@@ -254,7 +254,14 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .np .queue h3{margin:4px 0 8px;font-size:13px;letter-spacing:1.5px;text-transform:uppercase;color:var(--aqua-dim)}
   .np .queue .row{cursor:pointer}
   .np .queue .row.cur{background:var(--glass-strong)}
-  @media (max-width:760px){ .np .inner{grid-template-columns:1fr;gap:18px} .np .art{max-width:420px;margin:0 auto} }
+  /* Portrait phones: the art yields to the controls, so title, seek bar and buttons fit on one screen. */
+  @media (max-width:760px){
+    .np .inner{grid-template-columns:1fr;gap:14px;padding:12px 18px 32px}
+    .np .art{width:min(72vw, 40vh, 340px);margin:6px auto 0;font-size:60px}
+    .np h2{font-size:22px;margin-top:14px}
+    .np .seek{margin-top:14px}
+    .np .ctl{margin:10px 0 4px}
+  }
 
   /* Header search */
   .search-box{flex:1;max-width:420px;min-width:200px;position:relative;align-self:center}
@@ -394,7 +401,8 @@ function toast(msg, html=false){
   const t=$("#toast");
   if(html) t.innerHTML = msg; else t.textContent = msg;
   t.classList.toggle("linky", html); t.classList.add("on");
-  clearTimeout(toast.h); toast.h=setTimeout(()=>t.classList.remove("on"), html ? 4500 : 2200);
+  const long = Math.min(9000, 1500 + 45 * t.textContent.length);     // long messages stay up to be read
+  clearTimeout(toast.h); toast.h=setTimeout(()=>t.classList.remove("on"), Math.max(html ? 4500 : 2200, long));
 }
 $("#toast").addEventListener("click", e=>{ if(e.target.closest("a")) $("#toast").classList.remove("on"); });
 
@@ -750,6 +758,45 @@ function showAddPop(btn, payload, tracks=null, opts={}){
   };
 }
 
+// ── Rename / move a library folder ──────────────────────────────────────────
+// Edit the last part of the path to rename, earlier parts to move (another artist / genre).
+// The server rewrites playlists that point into it; the toast says how many.
+function renameFolder(rel, after){
+  const m = document.createElement("div"); m.className = "modal";
+  m.innerHTML = `<form class="box" role="dialog" aria-label="Rename or move">
+    <h3 style="margin:0 0 6px">Rename or move</h3>
+    <div class="sub" style="margin:0 0 10px">Change the last part to rename it, or the path to move it
+      (e.g. <code>0_ROCK/Artist/Album (Year)</code>). Playlists pointing into it are updated, and the iPod's
+      copy is renamed on its next sync — nothing is copied again.</div>
+    <input class="text" name="dst" value="${esc(rel)}" style="width:100%" spellcheck="false" autocomplete="off">
+    <div class="sub" data-err style="margin:6px 0 0;color:var(--err-ink)"></div>
+    <div class="bar" style="justify-content:flex-end;gap:8px;margin-top:12px">
+      <button class="btn" type="button" data-x>Cancel</button><button class="btn primary">Save</button></div></form>`;
+  document.body.appendChild(m);
+  const f = m.querySelector("form"), inp = f.dst, close = () => m.remove();
+  const name = rel.split("/").pop(), start = rel.length - name.length;
+  inp.focus(); inp.setSelectionRange(start, rel.length);          // the name, ready to retype
+  m.querySelector("[data-x]").onclick = close;
+  m.addEventListener("click", e=>{ if(e.target === m) close(); });
+  f.addEventListener("keydown", e=>{ if(e.key === "Escape") close(); });
+  f.onsubmit = async e=>{
+    e.preventDefault();
+    const dst = inp.value.trim().replace(/^\/+|\/+$/g, "");
+    if(!dst || dst === rel) return close();
+    f.querySelector(".primary").disabled = true;
+    try {
+      const r = await post("/api/library/move", {src: rel, dst});
+      close(); toast(r.message, false);
+      IMGV = Date.now(); TREE = null;
+      await Promise.all([loadArtDirs(), loadStats(), loadPlaylists()]);
+      after(r.to);
+    } catch(err){
+      m.querySelector("[data-err]").textContent = err.message;
+      f.querySelector(".primary").disabled = false;
+    }
+  };
+}
+
 // ── Square cropper for cover uploads ────────────────────────────────────────
 // Resolves to a 1000×1000 JPEG of the framed square, or null if cancelled. The browser
 // applies a photo's EXIF orientation when drawing it, and "Rotate" turns it by hand.
@@ -930,13 +977,17 @@ function renderFolder(body){
       "/library/"+enc([...PATH, name].join("/")));
   };
   const here = ARTDIRS[PATH.join("/")], gHere = depth===1 && GENREDIRS[PATH[0]];
-  body.innerHTML = `<div class="crumb path">${crumbs}</div>
+  body.innerHTML = `<div class="crumb path">${crumbs}${ME && depth ? `
+      <button class="btn" id="renameDir" style="margin-left:10px;padding:3px 9px;font-size:12px"
+        title="Rename this folder, or move it">✏️ Rename / move</button>` : ""}</div>
     ${depth===0 ? fetchBar() : ""}
     ${here ? artistHeader([here], here.artist, `${countAlbums(node)} albums · ${genreLabel(PATH[0])}`) : ""}
     ${gHere ? artistHeader([gHere], gHere.genre, `${folders.length} folders · ${countAlbums(node)} albums`, true) : ""}
     <div class="grid">${folders.map(folderTile).join("")}${albums.map(a=>albumTile(a,
       depth>=2 ? (a.year||"") : `${a.artist}${a.year?' · '+a.year:''}`)).join("")}</div>`;
   if(here || gHere) wireArtistHeader([here || gHere], ()=>renderFolder(body));
+  if(ME && depth) $("#renameDir").onclick = e=>{ e.stopPropagation();
+    renameFolder(PATH.join("/"), to=>go("/library/" + enc(to), true)); };
   if(depth===0) wireFetchBar();
   setTitle(PATH.length ? (depth===1 ? genreLabel(PATH[0]) : PATH[depth-1]) : "Library");
 }
@@ -1066,6 +1117,7 @@ async function renderAlbum(folder){
           <a class="btn" href="/download/album?folder=${encodeURIComponent(folder)}">⬇ Download album (.zip)</a>
           <button class="btn" data-add id="addAll" title="Play next, add to queue or to a playlist">⋯ More</button>
           ${ME ? `<button class="btn" id="findCover" hidden title="From the album's own files, else Deezer / iTunes">🔍 Find cover</button>` : ""}
+          ${ME ? `<button class="btn" id="renameAlbum" title="Rename this album folder, or move it to another artist / genre">✏️ Rename / move</button>` : ""}
           ${ME ? `<label class="btn" title="Saved as cover.jpg in the album folder">⬆ Upload cover<input type="file" id="coverUpload" accept="image/jpeg,image/png,image/webp" hidden></label>` : ""}
         </div>
       </div>
@@ -1088,6 +1140,7 @@ async function renderAlbum(folder){
   const want = new URLSearchParams(location.search).get("track");
   const hit = want && document.querySelector(`.row[data-rel="${CSS.escape(want)}"]`);
   if(hit){ hit.classList.add("flash"); hit.scrollIntoView({block: "center"}); }
+  if(ME) $("#renameAlbum").onclick = ()=>renameFolder(folder, to=>go("/album/" + enc(to), true));
   if(ME) $("#findCover").onclick = async e=>{
     e.currentTarget.disabled = true; e.currentTarget.textContent = "🔍 Looking…";
     try {

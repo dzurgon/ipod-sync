@@ -143,6 +143,14 @@ CREATE TABLE IF NOT EXISTS plays (
 );
 CREATE INDEX IF NOT EXISTS idx_plays_user_ts ON plays(user_id, ts);
 
+-- Library folders moved/renamed from the web UI: old path → new path, so paths written
+-- before the move (a playlist made on the iPod, its playback.log) still resolve.
+CREATE TABLE IF NOT EXISTS path_moves (
+    old      TEXT PRIMARY KEY,
+    new      TEXT NOT NULL,
+    moved_at REAL NOT NULL
+);
+
 -- nucOS outbox: written in the same transaction as the play; payload NULL = a deletion.
 -- nucos.py sends unsent rows oldest first. nucos_sent remembers what each nucOS
 -- connection already accepted, so an unchanged item is never sent to it twice.
