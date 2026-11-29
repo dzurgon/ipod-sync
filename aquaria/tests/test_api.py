@@ -320,3 +320,9 @@ def test_sideways_phone_photo_is_stored_upright(client):
     pid = client.post("/api/playlists", json={"name": "Phone pic"}).json()["id"]
     client.post(f"/api/playlists/{pid}/cover", files={"file": ("p.jpg", raw.getvalue(), "image/jpeg")})
     assert Image.open(io.BytesIO(client.get(f"/playlist-cover/{pid}").content)).size == (333, 1000)
+
+
+def test_favicon(client):
+    r = client.get("/favicon.ico")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/x-icon" and r.content[:4] == b"\0\0\1\0"
+    assert '<link rel="icon" href="/favicon.ico"' in client.get("/").text
