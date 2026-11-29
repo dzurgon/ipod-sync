@@ -184,7 +184,7 @@ def fetch_album(conn, music_root: Path, rel_dir: str) -> tuple[str, str] | None:
     Returns (image rel_path, where it came from) or None."""
     rows = conn.execute(
         "SELECT rel_path, artist, artist_inferred, album, year FROM tracks "
-        "WHERE substr(rel_path, 1, length(?1) + 1) = ?1 || '/' ORDER BY rel_path", (rel_dir,)).fetchall()
+        "WHERE substr(rel_path, 1, length(:d) + 1) = :d || '/' ORDER BY rel_path", {"d": rel_dir}).fetchall()
     if not rows:
         raise FileNotFoundError(rel_dir)
     data, source = embedded_art([music_root / r["rel_path"] for r in rows]), "embedded in the files"
@@ -208,8 +208,8 @@ def kind_of(conn, rel_dir: str) -> tuple[str, str] | None:
             return kind, row["name"]
     # An album folder is one with tracks directly inside it.
     row = conn.execute(
-        "SELECT album FROM tracks WHERE substr(rel_path, 1, length(?1) + 1) = ?1 || '/' "
-        "AND instr(substr(rel_path, length(?1) + 2), '/') = 0 LIMIT 1", (rel_dir,)).fetchone()
+        "SELECT album FROM tracks WHERE substr(rel_path, 1, length(:d) + 1) = :d || '/' "
+        "AND instr(substr(rel_path, length(:d) + 2), '/') = 0 LIMIT 1", {"d": rel_dir}).fetchone()
     return ("album", row["album"]) if row else None
 
 

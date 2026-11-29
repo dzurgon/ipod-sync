@@ -475,7 +475,7 @@ def _track_for_ipod_path(path: str):
     q = "SELECT rel_path, artist, album, title, track_no FROM tracks WHERE "
     row = state.conn.execute(q + "rel_path=?", (rel,)).fetchone()
     tail = "/" + "/".join(rel.split("/")[-3:])
-    return row or state.conn.execute(q + "substr(rel_path, -length(?1)) = ?1 LIMIT 1", (tail,)).fetchone()
+    return row or state.conn.execute(q + "substr(rel_path, -length(:t)) = :t LIMIT 1", {"t": tail}).fetchone()
 
 
 # A history line that would land within this long of a play Aquaria already has (same artist +

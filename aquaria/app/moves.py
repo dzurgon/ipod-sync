@@ -39,16 +39,16 @@ def check_path(rel: str) -> str | None:
 
 
 def _under(col: str) -> str:
-    """SQL: col is ?1 or inside folder ?1 (no LIKE, so _ and % in names are literal)."""
-    return f"({col} = ?1 OR substr({col}, 1, length(?1) + 1) = ?1 || '/')"
+    """SQL: col is :a or inside folder :a (no LIKE, so _ and % in names are literal)."""
+    return f"({col} = :a OR substr({col}, 1, length(:a) + 1) = :a || '/')"
 
 
 def current_path(conn, rel: str) -> str:
     """Where `rel` lives now, following recorded moves (longest matching old folder first)."""
     for _ in range(20):                                   # chains are collapsed on record; belt and braces
         row = conn.execute(
-            "SELECT old, new FROM path_moves WHERE ?1 = old OR substr(?1, 1, length(old) + 1) = old || '/' "
-            "ORDER BY length(old) DESC LIMIT 1", (rel,)).fetchone()
+            "SELECT old, new FROM path_moves WHERE :p = old OR substr(:p, 1, length(old) + 1) = old || '/' "
+            "ORDER BY length(old) DESC LIMIT 1", {"p": rel}).fetchone()
         if not row:
             return rel
         rel = row["new"] + rel[len(row["old"]):]
@@ -58,8 +58,9 @@ def current_path(conn, rel: str) -> str:
 def _record(conn, src: str, dst: str) -> None:
     """Remember src → dst. dst is a live path again, so forget moves *from* there (no loops),
     and re-point earlier moves that led into src at dst (no chains)."""
-    conn.execute(f"DELETE FROM path_moves WHERE {_under('old')}", (dst,))
-    conn.execute(f"UPDATE path_moves SET new = ?2 || substr(new, length(?1) + 1) WHERE {_under('new')}", (src, dst))
+    conn.execute(f"DELETE FROM path_moves WHERE {_under('old')}", {"a": dst})
+    conn.execute(f"UPDATE path_moves SET new = :b || substr(new, length(:a) + 1) WHERE {_under('new')}",
+                 {"a": src, "b": dst})
     conn.execute("INSERT OR REPLACE INTO path_moves(old, new, moved_at) VALUES (?, ?, ?)", (src, dst, time.time()))
 
 
@@ -91,13 +92,12 @@ def move(conn, music_root: Path, src: str, dst: str) -> dict:
         pass
 
     n = len(src)
-    moved = conn.execute(f"SELECT COUNT(*) FROM tracks WHERE {_under('rel_path')}", (src,)).fetchone()[0]
-    conn.execute(f"UPDATE tracks SET rel_path = ?2 || substr(rel_path, ?3 + 1) WHERE {_under('rel_path')}",
-                 (src, dst, n))
-    items = conn.execute(
-        f"SELECT id, playlist_id FROM playlist_items WHERE {_under('raw_line')}", (src,)).fetchall()
-    conn.execute(f"UPDATE playlist_items SET raw_line = ?2 || substr(raw_line, ?3 + 1) "
-                 f"WHERE {_under('raw_line')}", (src, dst, n))
+    p = {"a": src, "b": dst, "n": n}
+    moved = conn.execute(f"SELECT COUNT(*) FROM tracks WHERE {_under('rel_path')}", p).fetchone()[0]
+    conn.execute(f"UPDATE tracks SET rel_path = :b || substr(rel_path, :n + 1) WHERE {_under('rel_path')}", p)
+    items = conn.execute(f"SELECT id, playlist_id FROM playlist_items WHERE {_under('raw_line')}", p).fetchall()
+    conn.execute(f"UPDATE playlist_items SET raw_line = :b || substr(raw_line, :n + 1) "
+                 f"WHERE {_under('raw_line')}", p)
     _record(conn, src, dst)
     touched = sorted({r["playlist_id"] for r in items})
     files = 0
