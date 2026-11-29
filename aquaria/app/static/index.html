@@ -1627,7 +1627,8 @@ async function renderActivity(){
 //   /playlists  /playlist/<id>   /activity  /ipod
 function setTitle(t){ document.title = t ? `${t} · Aquaria` : "Aquaria Music Manager"; }
 
-// "← Parent": step back through history when we got here in-app, else open the parent URL.
+// "← Parent": step back through history (keeping the scroll position) only when the page we
+// came from *is* that parent; otherwise open the parent's URL — never "wherever I was before".
 function backLink(href, label){
   return `<a class="crumb" data-link data-back href="${esc(href)}">← ${esc(label)}</a>`;
 }
@@ -1637,9 +1638,18 @@ function notFound(msg, href, label){
   setTitle("Not found");
 }
 
+const curUrl = () => location.pathname + location.search;
+// Compare app URLs regardless of how they were escaped ("%20" vs " ", "(" vs "%28").
+const sameUrl = (a, b) => { try {
+  const u = new URL(a, location.origin), v = new URL(b, location.origin);
+  return decodeURIComponent(u.pathname + u.search) === decodeURIComponent(v.pathname + v.search);
+} catch(_){ return false; } };
+
 function go(url, replace=false){
   if(url === location.pathname) return route();
-  history[replace ? "replaceState" : "pushState"]({inapp:true}, "", url);
+  // Remember the page this one was opened from (a replace keeps the original's).
+  const from = replace ? history.state?.from : curUrl();
+  history[replace ? "replaceState" : "pushState"]({inapp:true, from}, "", url);
   window.scrollTo(0, 0);
   route();
 }
@@ -1648,8 +1658,9 @@ document.addEventListener("click", e=>{
   const a = e.target.closest("a[data-link]");
   if(!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
-  if(a.hasAttribute("data-back") && history.state?.inapp) history.back();
-  else go(a.getAttribute("href"));
+  const href = a.getAttribute("href");
+  if(a.hasAttribute("data-back") && history.state?.inapp && sameUrl(history.state.from, href)) history.back();
+  else go(href);
 });
 window.addEventListener("popstate", route);
 
