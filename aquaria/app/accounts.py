@@ -146,7 +146,9 @@ def logout(request: Request, response: Response):
 
 @router.get("/api/auth/me")
 def me(user: dict | None = Depends(current_user)):
-    return {"user": user and {"username": user["username"], "lastfm_user": user["lastfm_user"]},
+    return {"user": user and {"username": user["username"], "lastfm_user": user["lastfm_user"],
+                              # the library's owner: may rename, move, upload and delete files
+                              "owner": user["username"].casefold() == config.DEFAULT_USER.casefold()},
             "lastfm_available": bool(config.LASTFM_API_KEY and config.LASTFM_API_SECRET)}
 
 

@@ -30,7 +30,7 @@ services:
       NUCOS_USER: ${NUCOS_USER:-}
     volumes:
       - ./data:/data                                                    # SQLite index
-      # rw only so folder artwork can be saved as <Folder>/<Folder>.jpg; audio is never written.
+      # rw: folder artwork, and the owner's renames / moves / uploads / deletes (Files tab).
       - ${MUSIC_DIR:-/mnt/data/media/music/FLAC}:/mnt/data/media/music/FLAC
       - ${PLAYLIST_DIR:-/mnt/data/media/music/Playlists}:/mnt/data/media/music/Playlists
     ports:

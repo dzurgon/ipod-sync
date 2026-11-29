@@ -23,6 +23,11 @@ SYNC_REQUEST_DIR = Path(os.environ.get("AQUARIA_SYNC_REQUESTS", DB_PATH.parent /
 # Playlist cover images, <playlist id>.jpg.
 COVERS_DIR = Path(os.environ.get("AQUARIA_COVERS", DB_PATH.parent / "playlist-covers"))
 
+# Files deleted from the Files view wait here (outside the music folder: not indexed, not
+# synced) for TRASH_DAYS before they're removed for good.
+TRASH_DIR = Path(os.environ.get("AQUARIA_TRASH", DB_PATH.parent / "trash"))
+TRASH_DAYS = int(os.environ.get("AQUARIA_TRASH_DAYS", "30"))
+
 # Where genre-folder artwork is looked up, by genre label ("0_POP" -> "POP").
 # Default for any genre is Deezer's genre of the same name ("deezer:POP" matches "Pop").
 # "wikipedia:<page>" uses that article's lead image. Extend/override with JSON in

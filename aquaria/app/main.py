@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import accounts, config, folder_art, indexer, ipods, library, moves, nucos, playlists, plays, state
+from . import accounts, config, files, folder_art, indexer, ipods, library, moves, nucos, playlists, plays, state
 from .accounts import current_user, require_user
 from .indexer import IMAGE_EXTS
 
@@ -60,6 +60,7 @@ async def lifespan(_app):
 app = FastAPI(title="Aquaria Music Manager", version="0.4.0", lifespan=lifespan)
 app.include_router(accounts.router)
 app.include_router(ipods.router)
+app.include_router(files.router)
 
 
 # ── Library ──────────────────────────────────────────────────────────────────
@@ -257,6 +258,17 @@ def download_album(folder: str):
     top = f'{t["artist"] or "Unknown Artist"} - {t["album"]}' + (f' ({t["year"]})' if t["year"] else "")
     entries = [(p, f"{top}/{p.name}") for p in sorted(album_dir.iterdir()) if p.is_file()]
     return _zip_response(top, entries)
+
+
+@app.get("/download/folder", dependencies=[Depends(files.require_owner)])
+def download_folder(path: str):
+    """Any library folder as a zip, its tree kept under the folder's name (Files view)."""
+    d = files._path(path)
+    if not d.is_dir() or d == config.MUSIC_ROOT.resolve():
+        raise HTTPException(400, "pick a folder inside the library")
+    entries = [(p, f"{d.name}/{p.relative_to(d).as_posix()}") for p in sorted(d.rglob("*"))
+               if p.is_file() and not any(part.startswith(".") for part in p.relative_to(d).parts)]
+    return _zip_response(d.name, entries)
 
 
 @app.get("/download/playlist/{playlist_id}")
@@ -584,7 +596,7 @@ class MoveFolder(BaseModel):
     dst: str
 
 
-@app.post("/api/library/move", dependencies=[Depends(require_user)])
+@app.post("/api/library/move", dependencies=[Depends(files.require_owner)])
 def move_folder(body: MoveFolder):
     """Rename or move an album / artist / genre folder. Playlists that point into it are
     rewritten (lines and .m3u files); old paths keep resolving (moves.current_path)."""
@@ -619,7 +631,7 @@ def index():
 # Page URLs (/album/<folder>, /artist/<name>, /user/<name>, /playlist/<id>, …) are
 # routed client-side; the server answers each with the same single-page app.
 PAGES = ("library", "artists", "albums", "artist", "album", "playlists", "playlist",
-         "activity", "ipod", "user", "users", "login", "signup", "search")
+         "activity", "ipod", "user", "users", "login", "signup", "search", "files")
 for _page in PAGES:
     app.add_api_route(f"/{_page}", index, response_class=HTMLResponse, include_in_schema=False)
     app.add_api_route(f"/{_page}/{{rest:path}}", index, response_class=HTMLResponse,

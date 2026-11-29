@@ -125,3 +125,7 @@ renamed to `*.m3u.deleted`, never unlinked.
 | `GET /download/album?folder=…` · `GET /download/playlist/<id>` | download as `.zip` |
 | `GET /api/folder-art` · `POST …/fetch` · `POST …/upload` · `POST …/fetch-missing` | genre + artist artwork |
 | `GET/POST /api/playlists` · `/api/playlists/<id>[/tracks\|/items/…]` | playlist CRUD |
+| `POST /api/library/move` | rename / move an album or folder; playlists follow (owner only) |
+| `GET /api/files?path=…` · `GET /api/files/raw` · `GET /download/folder` | Files tab: browse, open, download (owner only) |
+| `POST /api/files/move\|mkdir\|refresh` · `PUT /api/files/upload?path=…` | rename / move / new folder / upload; playlists follow |
+| `POST /api/files/trash` · `GET /api/files/trash` · `POST …/trash/<id>/restore` · `DELETE …/trash[/<id>]` | delete to trash (`AQUARIA_TRASH`, kept `AQUARIA_TRASH_DAYS`=30), restore, empty |

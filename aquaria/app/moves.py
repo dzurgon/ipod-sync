@@ -64,17 +64,18 @@ def _record(conn, src: str, dst: str) -> None:
     conn.execute("INSERT OR REPLACE INTO path_moves(old, new, moved_at) VALUES (?, ?, ?)", (src, dst, time.time()))
 
 
-def move(conn, music_root: Path, src: str, dst: str) -> dict:
-    """Move/rename library folder `src` to `dst` (both relative to the music root).
-    Returns counts for the "N references in M playlists" toast. Raises ValueError."""
+def move(conn, music_root: Path, src: str, dst: str, tidy: bool = True) -> dict:
+    """Move/rename library folder (or single file) `src` to `dst`, both relative to the music
+    root. Returns counts for the "N references in M playlists" toast. Raises ValueError.
+    `tidy` removes the old parent folder if the move left it empty."""
     src, dst = src.strip().strip("/"), dst.strip().strip("/")
     err = check_path(dst)
     if err:
         raise ValueError(err)
     root = music_root.resolve()
     a, b = (root / src).resolve(), (root / dst).resolve()
-    if root not in a.parents or not a.is_dir():
-        raise ValueError("that folder isn't in the library")
+    if root not in a.parents or not a.exists():
+        raise ValueError("that isn't in the library")
     if src == dst:
         raise ValueError("that's already its name")
     if root not in b.parents:
@@ -86,7 +87,7 @@ def move(conn, music_root: Path, src: str, dst: str) -> dict:
     b.parent.mkdir(parents=True, exist_ok=True)
     os.rename(a, b)
     try:                                                  # tidy a now-empty old parent
-        if a.parent != root:
+        if tidy and a.parent != root:
             a.parent.rmdir()
     except OSError:
         pass
@@ -107,7 +108,7 @@ def move(conn, music_root: Path, src: str, dst: str) -> dict:
             files += 1
     conn.commit()
     return {"from": src, "to": dst, "tracks": moved, "references": len(items),
-            "playlists": len(touched), "files": files}
+            "playlists": len(touched), "files": files, "playlist_ids": touched}
 
 
 def describe(r: dict) -> str:
@@ -115,4 +116,5 @@ def describe(r: dict) -> str:
     refs = (f"updated {r['references']} playlist reference{'s' * (r['references'] != 1)} in "
             f"{r['playlists']} playlist{'s' * (r['playlists'] != 1)} ({r['files']} file{'s' * (r['files'] != 1)})"
             if r["references"] else "no playlists referenced it")
-    return f"Moved to “{name}” ({r['tracks']} tracks) — {refs}"
+    what = f"“{name}”" if "count" not in r else f"{r['count']} items"
+    return f"Moved {'to ' * ('count' not in r)}{what} ({r['tracks']} track{'s' * (r['tracks'] != 1)}) — {refs}"
