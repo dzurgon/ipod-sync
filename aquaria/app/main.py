@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import accounts, config, files, folder_art, indexer, ipods, library, moves, nucos, playlists, plays, state
+from . import accounts, blurbs, config, files, folder_art, indexer, ipods, library, moves, nucos, playlists, plays, state
 from .accounts import current_user, require_user
 from .indexer import IMAGE_EXTS
 
@@ -609,6 +609,54 @@ def move_folder(body: MoveFolder):
             raise HTTPException(500, f"couldn't move it: {e}")
         indexer.scan(conn, config.MUSIC_ROOT)      # artist / album names follow the new folder names
     return r | {"message": moves.describe(r)}
+
+
+# ── "About" blurbs ───────────────────────────────────────────────────────────
+
+def _blurb_subject(kind: str, folder: str, name: str) -> tuple[str, str, str]:
+    """(cache key, album, artist) for an album folder or an artist name."""
+    if kind == "album":
+        tracks = library.album_tracks(conn, folder)
+        if not tracks:
+            raise HTTPException(404, "album not found")
+        t = tracks[0]
+        album, artist = blurbs.clean_title(t["album"] or ""), t["artist"] or ""
+        return f"{indexer.norm_key(artist)}|{indexer.norm_key(album)}", album, artist
+    if not name.strip():
+        raise HTTPException(400, "which artist?")
+    return indexer.norm_key(name), "", name.strip()
+
+
+@app.get("/api/blurb")
+def get_blurb(kind: str = Query(..., pattern="^(album|artist)$"), folder: str = "", name: str = "",
+              refresh: bool = False, user: dict | None = Depends(current_user)):
+    """About text for an album (folder=…) or artist (name=…): cached, else looked up now."""
+    key, album, artist = _blurb_subject(kind, folder, name)
+    row = blurbs.cached(conn, kind, key)
+    may_refresh = refresh and user and user["username"].casefold() == config.DEFAULT_USER.casefold()
+    if may_refresh or not blurbs.fresh(row):
+        try:
+            hit = blurbs.lookup(kind, album, artist)             # network, outside the lock
+        except blurbs.Unavailable:
+            return blurbs.as_json(row) | {"kind": kind, "key": key, "unavailable": True}
+        with write_lock:
+            blurbs.store(conn, kind, key, hit)
+        row = blurbs.cached(conn, kind, key)
+    return blurbs.as_json(row) | {"kind": kind, "key": key}
+
+
+class HideBlurb(BaseModel):
+    kind: str
+    key: str
+
+
+@app.post("/api/blurb/hide", dependencies=[Depends(files.require_owner)])
+def hide_blurb(body: HideBlurb):
+    """That's the wrong album / artist: hide it for good (Refresh fetches again)."""
+    with write_lock:
+        conn.execute("UPDATE blurbs SET hidden=1 WHERE kind=? AND key=?", (body.kind, body.key))
+        conn.commit()
+    return {"ok": True}
 
 
 # ── Scan ─────────────────────────────────────────────────────────────────────

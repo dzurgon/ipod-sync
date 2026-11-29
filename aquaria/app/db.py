@@ -104,6 +104,20 @@ CREATE TABLE IF NOT EXISTS ipod_pending (
     planned_at REAL NOT NULL
 );
 
+-- "About" blurbs (blurbs.py): Wikipedia / Last.fm text per album or artist. text NULL = none
+-- found (retried later); hidden = the owner said it was the wrong one.
+CREATE TABLE IF NOT EXISTS blurbs (
+    kind       TEXT NOT NULL,            -- 'album' | 'artist'
+    key        TEXT NOT NULL,            -- norm(artist)|norm(album), or norm(artist)
+    text       TEXT,
+    source     TEXT,
+    url        TEXT,
+    title      TEXT,
+    hidden     INTEGER NOT NULL DEFAULT 0,
+    fetched_at REAL NOT NULL,
+    PRIMARY KEY (kind, key)
+);
+
 CREATE TABLE IF NOT EXISTS playlists (
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

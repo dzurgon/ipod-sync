@@ -279,7 +279,8 @@ DAY_MQ.addEventListener("change", () => applyTheme());
               box-shadow:0 30px 80px var(--shadow)}
   .crop{position:relative;width:100%;aspect-ratio:1;overflow:hidden;border-radius:12px;background:#000;touch-action:none;cursor:grab}
   .crop.drag{cursor:grabbing}
-  .crop img{position:absolute;left:0;top:0;transform-origin:0 0;user-select:none;-webkit-user-drag:none;max-width:none}
+  .crop{user-select:none;-webkit-user-select:none}
+  .crop img{position:absolute;left:0;top:0;transform-origin:0 0;user-select:none;-webkit-user-drag:none;max-width:none;pointer-events:none}
   .crop::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 2px rgba(255,255,255,.6);border-radius:12px;pointer-events:none}
   .modal .zoom{display:flex;align-items:center;gap:10px;margin:12px 0}
   .modal .zoom input{flex:1;accent-color:var(--aqua)}
@@ -340,6 +341,17 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .add-txt .add-artist{font-weight:700}
   .add-txt small{color:var(--ink-dim);margin-left:4px}
   .row.act .caret{color:var(--ink-dim);font-size:11px}
+  /* "About" blurbs */
+  .about{margin:-4px 0 18px;max-width:760px}
+  .about-h{font-size:12px;letter-spacing:1.2px;text-transform:uppercase;color:var(--aqua-dim);margin-bottom:6px}
+  .about-t{font-size:13.5px;line-height:1.55;color:var(--ink)}
+  .about-t p{margin:0 0 8px}
+  .about-t.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+  .about-t.clamp p{display:inline}
+  .about-t.clamp p+p::before{content:" "}
+  .about-f{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;font-size:12px;color:var(--ink-dim);margin-top:4px}
+  .about-f a{color:var(--aqua)}
+  .about-own{margin-left:auto}
 </style>
 </head>
 <body>
@@ -818,7 +830,7 @@ function renameFolder(rel, after){
   const name = rel.split("/").pop(), start = rel.length - name.length;
   inp.focus(); inp.setSelectionRange(start, rel.length);          // the name, ready to retype
   m.querySelector("[data-x]").onclick = close;
-  m.addEventListener("click", e=>{ if(e.target === m) close(); });
+  backdropClose(m, close);
   f.addEventListener("keydown", e=>{ if(e.key === "Escape") close(); });
   f.onsubmit = async e=>{
     e.preventDefault();
@@ -841,13 +853,21 @@ function renameFolder(rel, after){
 // ── Square cropper for cover uploads ────────────────────────────────────────
 // Resolves to a 1000×1000 JPEG of the framed square, or null if cancelled. The browser
 // applies a photo's EXIF orientation when drawing it, and "Rotate" turns it by hand.
+// Close a modal on a click on its backdrop — but not when a drag (moving the crop, selecting
+// text) started inside the box and merely ended outside it.
+function backdropClose(m, close){
+  let down = null;
+  m.addEventListener("pointerdown", e=>{ down = e.target; });
+  m.addEventListener("click", e=>{ if(e.target === m && down === m) close(); down = null; });
+}
+
 function cropSquare(file){
   if(!file) return Promise.resolve(null);
   return new Promise(resolve=>{
     const m = document.createElement("div"); m.className = "modal";
     m.innerHTML = `<div class="box" role="dialog" aria-label="Crop cover">
       <h3 style="margin:0 0 10px">Crop cover</h3>
-      <div class="crop"><img alt=""></div>
+      <div class="crop"><img alt="" draggable="false"></div>
       <div class="zoom">➖<input type="range" min="1" max="5" step="0.01" value="1" aria-label="Zoom">➕</div>
       <div class="sub" style="margin:0 0 12px">Drag to move · scroll, pinch or slide to zoom</div>
       <div class="bar" style="justify-content:flex-end;gap:8px">
@@ -876,7 +896,9 @@ function cropSquare(file){
     img.onerror = () => { toast("That file isn't an image this browser can open"); done(null); };
     img.src = url;
     const pts = new Map(); let pinch = null;
-    area.addEventListener("pointerdown", e => { try { area.setPointerCapture(e.pointerId); } catch(_){}
+    // The browser's own image drag ("save as .jpg") and text selection would steal the gesture.
+    area.addEventListener("dragstart", e => e.preventDefault());
+    area.addEventListener("pointerdown", e => { e.preventDefault(); try { area.setPointerCapture(e.pointerId); } catch(_){}
       pts.set(e.pointerId, [e.clientX, e.clientY]);
       area.classList.add("drag"); });
     area.addEventListener("pointermove", e => {
@@ -904,7 +926,7 @@ function cropSquare(file){
     const key = e => { if(e.key === "Escape") done(null); };
     document.addEventListener("keydown", key);
     m.querySelector("[data-x]").onclick = () => done(null);
-    m.addEventListener("click", e => { if(e.target === m) done(null); });
+    backdropClose(m, () => done(null));
     m.querySelector("[data-ok]").onclick = () => {
       const side = S / scale(), out = Math.min(1000, Math.round(side)) || 1000;
       const c = document.createElement("canvas"); c.width = c.height = out;
@@ -912,6 +934,41 @@ function cropSquare(file){
       c.toBlob(b => done(b), "image/jpeg", 0.92);
     };
   });
+}
+
+// ── "About" blurbs (Wikipedia / Last.fm, looked up once and cached on the server) ──
+// Fills #about under an album or artist header; quietly stays empty when nothing's found.
+async function loadAbout(kind, params, nav){
+  const box = $("#about"); if(!box) return;
+  let b;
+  try { b = await api(`/api/blurb?kind=${kind}&` + new URLSearchParams(params)); } catch(_){ return; }
+  if(nav !== NAV || !box.isConnected) return;
+  const owner = ME?.owner;
+  if(!b.text){
+    box.hidden = !(owner && b.hidden);
+    if(owner && b.hidden) box.innerHTML = `<div class="sub" style="margin:0">About text hidden ·
+      <a href="#" data-ab="refresh">look it up again</a></div>`;
+  } else {
+    const paras = b.text.split(/\n+/).map(p=>`<p>${esc(p)}</p>`).join("");
+    box.hidden = false;
+    box.innerHTML = `<div class="about-h">About ${kind === "album" ? "this album" : esc(params.name)}</div>
+      <div class="about-t clamp">${paras}</div>
+      <div class="about-f"><a href="#" data-ab="more">More</a>
+        <span>From <a href="${esc(b.url || "#")}" target="_blank" rel="noopener">${esc(b.source)}${b.title ? ` · ${esc(b.title)}` : ""}</a></span>
+        ${owner ? `<span class="about-own"><a href="#" data-ab="hide" title="Hide this text — it's about something else">Not this ${kind}?</a>
+          · <a href="#" data-ab="refresh" title="Look it up again">↻ Refresh</a></span>` : ""}</div>`;
+    const t = box.querySelector(".about-t"), more = box.querySelector('[data-ab="more"]');
+    more.hidden = true;                          // shown only if the clamp actually cuts text
+    const fits = () => { more.hidden = t.classList.contains("clamp") && t.scrollHeight <= t.clientHeight + 2; };
+    new ResizeObserver(fits).observe(t);
+    more.onclick = e=>{ e.preventDefault(); const open = t.classList.toggle("clamp"); more.textContent = open ? "More" : "Less"; };
+  }
+  box.querySelector('[data-ab="hide"]')?.addEventListener("click", async e=>{
+    e.preventDefault(); await post("/api/blurb/hide", {kind: b.kind, key: b.key}); toast("Hidden"); loadAbout(kind, params, nav); });
+  box.querySelector('[data-ab="refresh"]')?.addEventListener("click", async e=>{
+    e.preventDefault(); e.target.textContent = "Looking…";
+    await api(`/api/blurb?kind=${kind}&refresh=1&` + new URLSearchParams(params)).catch(()=>{});
+    loadAbout(kind, params, nav); });
 }
 
 // ── Library ─────────────────────────────────────────────────────────────────
@@ -1024,12 +1081,14 @@ function renderFolder(body){
     ${depth===0 ? fetchBar() : ""}
     ${here ? artistHeader([here], here.artist, `${countAlbums(node)} albums · ${genreLabel(PATH[0])}`) : ""}
     ${gHere ? artistHeader([gHere], gHere.genre, `${folders.length} folders · ${countAlbums(node)} albums`, true) : ""}
+    ${here ? `<div class="about" id="about" hidden></div>` : ""}
     <div class="grid">${folders.map(folderTile).join("")}${albums.map(a=>albumTile(a,
       depth>=2 ? (a.year||"") : `${a.artist}${a.year?' · '+a.year:''}`)).join("")}</div>`;
   if(here || gHere) wireArtistHeader([here || gHere], ()=>renderFolder(body));
   if(ME?.owner && depth) $("#renameDir").onclick = e=>{ e.stopPropagation();
     renameFolder(PATH.join("/"), to=>go("/library/" + enc(to), true)); };
   if(depth===0) wireFetchBar();
+  if(here) loadAbout("artist", {name: here.artist}, NAV);
   setTitle(PATH.length ? (depth===1 ? genreLabel(PATH[0]) : PATH[depth-1]) : "Library");
 }
 
@@ -1132,9 +1191,11 @@ function renderArtist(a){
   $("#panel").innerHTML = `${backLink("/artists", "Artists")}
     ${dirs.length ? artistHeader(dirs, a.artist, `${a.n_albums} albums · ${a.n_tracks} tracks`)
       : `<h2>${esc(a.artist)}</h2><div class="sub">${a.n_albums} albums · ${a.n_tracks} tracks · no artist folder (name parsed from album folders), so no photo</div>`}
+    <div class="about" id="about" hidden></div>
     <div class="grid">${a.albums.map(al=>albumTile(al, al.year||"")).join("")}</div>`;
   if(dirs.length) wireArtistHeader(dirs, ()=>renderArtistByName(a.artist));
   setTitle(a.artist);
+  loadAbout("artist", {name: a.artist}, NAV);
 }
 
 async function renderAlbum(folder){
@@ -1163,6 +1224,7 @@ async function renderAlbum(folder){
         </div>
       </div>
     </div>
+    <div class="about" id="about" hidden></div>
     <div class="list tracks">${tracks.map((t,i)=>`
       <div class="row" data-rel="${esc(t.rel_path)}">
         <div class="num">${t.disc_no?t.disc_no+'-':''}${t.track_no??i+1}</div>
@@ -1174,6 +1236,7 @@ async function renderAlbum(folder){
         </div>
       </div>`).join("")}</div>`;
   setTitle(`${al.album} — ${al.artist}`);
+  loadAbout("album", {folder}, nav);
   $("#playAll").onclick = ()=>play(tracks, 0);
   $("#shufAll").onclick = ()=>shufflePlay(tracks);
   $("#addAll").onclick = e=>{ e.stopPropagation(); showAddPop(e.currentTarget, {folder}, tracks, {album:false}); };
@@ -1992,7 +2055,7 @@ function fAsk(title, label, value, okLabel, submit, sel){
   const f = m.querySelector("form"), close = () => m.remove();
   f.v.focus(); f.v.setSelectionRange(0, sel ?? value.length);
   m.querySelector("[data-x]").onclick = close;
-  m.addEventListener("click", e=>{ if(e.target === m) close(); });
+  backdropClose(m, close);
   f.addEventListener("keydown", e=>{ if(e.key === "Escape") close(); });
   f.onsubmit = async e=>{
     e.preventDefault();
@@ -2027,7 +2090,7 @@ function fPickFolder(rels){
     m.querySelectorAll("[data-to]").forEach(el=>el.onclick = e=>{ e.preventDefault(); at = el.dataset.to; show(); });
   };
   m.querySelector("[data-x]").onclick = close;
-  m.addEventListener("click", e=>{ if(e.target === m) close(); });
+  backdropClose(m, close);
   m.querySelector("[data-ok]").onclick = ()=>{ close(); fMove(rels, at); };
   show();
 }
