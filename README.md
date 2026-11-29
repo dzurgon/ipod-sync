@@ -53,7 +53,7 @@ iPod Classic (Rockbox)
 └── .scrobbler.log play history
 ```
 
-**Ingest paths (all converge on the beets watcher):**
+**Ingest paths** (the beets watcher is optional and off by default — see setup.md §3):
 ```
 CD      → Apple Music → cd-sync.sh (launchd) → rsync/ssh → /mnt/data/media/music/FLAC
 torrent → qBittorrent → torrent-finish.sh → Nextcloud → /mnt/data/media/music/FLAC
@@ -121,7 +121,8 @@ ipod-sync/
   →[Nextcloud rescan]→  ~/Nextcloud/FLAC (Mac)
 ```
 
-Both paths converge at the inotify watcher. beets is idempotent.
+Both paths can converge at the inotify watcher (optional, off by default: beets' `move: yes`
+would pull hand-filed albums out of their genre folders — see setup.md §3).
 
 ---
 

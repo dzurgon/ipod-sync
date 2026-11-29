@@ -54,7 +54,12 @@ beet import -q /mnt/data/media/music/FLAC/SomeAlbum
 
 ---
 
-## 3. Music watcher (systemd)
+## 3. Music watcher (systemd) — optional, off by default
+
+> **Leave this off if you file albums into genre folders yourself** (`0_JAZZ/Artist/Album`).
+> `server/beets/config.yaml` has `move: yes` with `$albumartist/$album ($year)` paths, so beets
+> would move every album it touches out of its genre folder. To use beets with hand-filed
+> folders, set `import: move: no` (tag in place) first. Off: `sudo systemctl disable --now music-watcher`.
 
 ```bash
 sudo mkdir -p /usr/local/lib/ipod-sync
