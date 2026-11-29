@@ -261,3 +261,37 @@ def test_live_flag_and_sync_now_request(client, tmp_path):
     r = client.post(f"/api/ipods/{ip['id']}/sync")
     assert r.status_code == 409 and "isn't plugged" in r.json()["detail"] and not req.exists()
     assert mine()["last_sync"] is None                              # state-only, not a result
+
+
+def test_sync_lists_the_albums_it_added(client):
+    from pathlib import Path
+    seen(client); link(client)
+    lib = Path(client.get("/healthz").json()["music_root"])
+    sync = lambda: (client.get(f"/api/host/ipods/{SIG}/plan", headers=H).json(),
+                    client.post(f"/api/host/ipods/{SIG}/report", headers=H, json={"status": "ok", "message": "Synced"}))
+    last = lambda: client.get("/api/activity").json()["activity"][0]["detail"]
+
+    plan, _ = sync()                          # first sync: what's there now counts as already on it
+    assert "_included" not in plan and last()["added_albums"] == 0
+
+    new = lib / "0_JAZZ" / "Kamasi Washington" / "The Epic (2015)"
+    new.mkdir(parents=True)
+    for n in ("01 - Change of the Guard.flac", "02 - Askim.flac"):
+        (new / n).write_bytes(b"fLaC" + n.encode())
+    sync()
+    d = last()
+    assert (d["added_albums"], d["added_tracks"], d["status"]) == (1, 2, "ok")
+    assert d["albums"] == [{"folder": "0_JAZZ/Kamasi Washington/The Epic (2015)", "artist": "Kamasi Washington",
+                            "album": "The Epic", "year": 2015, "tracks": 2}]
+
+    # Renamed in Aquaria: same tracks, so nothing counts as added; nor does a sync that fails.
+    client.post("/api/library/move", json={"src": "0_JAZZ/Kamasi Washington/The Epic (2015)",
+                                           "dst": "0_JAZZ/Kamasi Washington/The Epic (Deluxe) (2015)"})
+    sync()
+    assert last()["added_albums"] == 0
+    (new.parent / "The Epic (Deluxe) (2015)" / "03 - Leroy.flac").write_bytes(b"fLaC 3")
+    client.get(f"/api/host/ipods/{SIG}/plan", headers=H)
+    client.post(f"/api/host/ipods/{SIG}/report", headers=H, json={"status": "error", "message": "rsync failed"})
+    assert "albums" not in last()
+    sync()                                    # …so the next good sync still lists it
+    assert [(a["album"], a["tracks"]) for a in last()["albums"]] == [("The Epic (Deluxe)", 1)]

@@ -327,6 +327,19 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .fprog i{display:block;height:100%;background:var(--aqua);width:0;transition:width .2s}
   .picker{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin:8px 0}
   .picker .row{padding:7px 10px;cursor:pointer}
+  /* Activity: albums a sync added */
+  .act-more{padding:4px 12px 10px 44px;border-bottom:1px solid var(--line)}
+  .added{display:flex;flex-direction:column;gap:6px}
+  .add-row{display:flex;align-items:center;gap:10px;min-width:0}
+  .add-art{width:34px;height:34px;border-radius:6px;overflow:hidden;flex-shrink:0;background:var(--thumb-bg);border:1px solid var(--line);
+           display:inline-flex;align-items:center;justify-content:center;font-size:16px;text-decoration:none}
+  .add-art img{width:100%;height:100%;object-fit:cover}
+  .add-txt{font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+  .add-txt a{color:inherit;text-decoration:none}
+  .add-txt a:hover{color:var(--aqua);text-decoration:underline}
+  .add-txt .add-artist{font-weight:700}
+  .add-txt small{color:var(--ink-dim);margin-left:4px}
+  .row.act .caret{color:var(--ink-dim);font-size:11px}
 </style>
 </head>
 <body>
@@ -1259,15 +1272,16 @@ async function renderPlaylist(pid){
         </div>
       </div>
     </div>
-    ${pl.items.length ? `<div class="list">${pl.items.map((it,i)=>`
+    ${pl.items.length ? `<div class="list tracks">${pl.items.map((it,i)=>`
       <div class="row ${it.rel_path?'':'missing'}" ${it.rel_path?`data-rel="${esc(it.rel_path)}"`:''}>
         <div class="num">${i+1}</div>
+        ${it.rel_path ? `<button class="btn icon hoverplay" data-play="${esc(it.rel_path)}" title="Play">▶</button>`
+                      : `<span class="btn icon hoverplay" aria-hidden="true" style="visibility:hidden">▶</span>`}
         <div class="main">${it.rel_path
           ? `${esc(it.title)} <small>· ${esc(it.artist)} — ${esc(it.album)}</small>`
           : `<small title="not found in library">⚠ ${esc(it.raw_line)}</small>`}</div>
         <div class="acts">
-          ${it.rel_path?`<button class="btn icon" data-play="${esc(it.rel_path)}" title="Play">▶</button>
-          <button class="btn icon" data-add="${esc(it.rel_path)}" title="Play next, add to queue or another playlist">⋯</button>`:''}
+          ${it.rel_path?`<button class="btn icon" data-add="${esc(it.rel_path)}" title="Play next, add to queue or another playlist">⋯</button>`:''}
           ${mine ? `<button class="btn icon" data-mv="${it.item_id}:-1" title="Move up">↑</button>
           <button class="btn icon" data-mv="${it.item_id}:1" title="Move down">↓</button>
           <button class="btn icon danger" data-rm="${it.item_id}" title="Remove">✕</button>` : ""}
@@ -1607,6 +1621,18 @@ function actMessage(a){
                          : `${msg} · ${plLink(d.playlist_id, d.playlist)}`;
 }
 
+// A sync row that added albums opens to list them: cover, artist (→ artist page), album (→ album).
+function addedAlbums(d){
+  const more = d.added_albums - d.albums.length;
+  return `<div class="added">${d.albums.map(a=>`<div class="add-row">
+      <a class="add-art" data-link href="/album/${enc(a.folder)}"><img loading="lazy" alt=""
+        src="/art/${enc(a.folder)}?v=${IMGV}" onerror="this.replaceWith('💿')"></a>
+      <div class="add-txt">${a.artist ? `<a class="add-artist" data-link href="/artist/${encodeURIComponent(a.artist)}">${esc(a.artist)}</a> · ` : ""}<a
+        data-link href="/album/${enc(a.folder)}">${esc(a.album || a.folder.split("/").pop())}</a>
+        <small>${a.year ? `${a.year} · ` : ""}${a.tracks} track${a.tracks===1?"":"s"}</small></div></div>`).join("")}
+    ${more > 0 ? `<div class="sub" style="margin:4px 0 0">…and ${more} more album${more===1?"":"s"}</div>` : ""}</div>`;
+}
+
 async function renderActivity(){
   setTitle("Activity");
   if(!ME) return loginPrompt("see your iPod activity");
@@ -1615,11 +1641,24 @@ async function renderActivity(){
   if(nav !== NAV) return;
   const icon = {sync:"🔄", connect:"🔌", link:"🔗", playlist:"🎶"};
   $("#panel").innerHTML = `<h2>Activity</h2>
-    ${activity.length ? `<div class="list">${activity.map(a=>`<div class="row">
+    ${activity.length ? `<div class="list">${activity.map((a, i)=>{
+      const d = a.detail || {}, n = d.albums?.length ? d.added_albums : 0;
+      return `<div class="row act${n ? " click" : ""}"${n ? ` data-act="${i}" role="button" tabindex="0" aria-expanded="false"` : ""}>
       <div class="num" style="width:auto">${icon[a.kind]||"•"}</div>
-      <div class="main">${actMessage(a)}${a.detail?.status && a.detail.status!=="ok" ? ` ${statusPill(a.detail.status)}` : ""}</div>
-      <small class="r-genre">${new Date(a.ts*1000).toLocaleString()}</small></div>`).join("")}</div>`
+      <div class="main">${actMessage(a)}${n ? ` · <b>${n} album${n===1?"":"s"} added</b> <span class="caret">▸</span>` : ""}${d.status && d.status!=="ok" ? ` ${statusPill(d.status)}` : ""}</div>
+      <small class="r-genre">${new Date(a.ts*1000).toLocaleString()}</small></div>${n ? `<div class="act-more" hidden>${addedAlbums(d)}</div>` : ""}`;
+    }).join("")}</div>`
     : `<div class="empty">Nothing yet — link an iPod on the My iPod tab and plug it in.</div>`}`;
+  document.querySelectorAll(".row.act.click").forEach(row=>{
+    const toggle = e=>{
+      if(e.target.closest("a")) return;
+      const more = row.nextElementSibling, open = more.hidden;
+      more.hidden = !open; row.setAttribute("aria-expanded", open);
+      row.querySelector(".caret").textContent = open ? "▾" : "▸";
+    };
+    row.addEventListener("click", toggle);
+    row.addEventListener("keydown", e=>{ if(e.key === "Enter" || e.key === " "){ e.preventDefault(); toggle(e); } });
+  });
 }
 
 // ── Router: real URLs, Spotify-style prefixes ───────────────────────────────

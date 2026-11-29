@@ -91,6 +91,19 @@ CREATE TABLE IF NOT EXISTS ipods (
     created_at    REAL NOT NULL
 );
 
+-- What each iPod held after its last good sync (track ids survive renames), and what the
+-- sync in progress is putting there — their difference is "albums added" in Activity.
+CREATE TABLE IF NOT EXISTS ipod_tracks (
+    ipod_id  INTEGER NOT NULL REFERENCES ipods(id) ON DELETE CASCADE,
+    track_id INTEGER NOT NULL,
+    PRIMARY KEY (ipod_id, track_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ipod_pending (
+    ipod_id   INTEGER PRIMARY KEY REFERENCES ipods(id) ON DELETE CASCADE,
+    track_ids TEXT NOT NULL,                -- JSON list
+    planned_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS playlists (
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

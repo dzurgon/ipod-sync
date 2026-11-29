@@ -115,7 +115,7 @@ def build_plan(ipod: dict, owner_id: int) -> dict:
     pl_data = [playlists.get_playlist(state.conn, pid, owner_id) for pid in pids]
     pl_data = [p for p in pl_data if p]
 
-    tracks = state.conn.execute("SELECT rel_path, size_bytes FROM tracks").fetchall()
+    tracks = state.conn.execute("SELECT id, rel_path, size_bytes, mtime FROM tracks").fetchall()
     if sync["music"] == "all":
         wanted = {album_root(t["rel_path"]) for t in tracks}
     else:
@@ -174,6 +174,7 @@ def build_plan(ipod: dict, owner_id: int) -> dict:
                      "session_key": owner["lastfm_session"] if scrobble_on else None},
         "summary": {"albums": len(kept), "tracks": n_tracks, "bytes": size,
                     "playlists": len(out_pls)},
+        "_included": included,                  # for host_plan's "albums added" bookkeeping
     }
 
 
@@ -431,7 +432,51 @@ def host_plan(sig: str):
     # since the last scan would be left off the iPod — or deleted from it.
     with state.write_lock:
         indexer.scan(state.conn, config.MUSIC_ROOT)
-    return build_plan(ip, ip["user_id"])
+        plan = build_plan(ip, ip["user_id"])
+        _remember_plan(ip, plan.pop("_included"))
+    return plan
+
+
+def _remember_plan(ip, included) -> None:
+    """Note what this sync is about to put on the iPod. The first time (no record of what's
+    on it yet), assume it already has what was in the library at its last sync."""
+    conn = state.conn
+    if not conn.execute("SELECT 1 FROM ipod_tracks WHERE ipod_id=? LIMIT 1", (ip["id"],)).fetchone():
+        since = ip["last_sync"] or float("inf")
+        conn.executemany("INSERT OR IGNORE INTO ipod_tracks(ipod_id, track_id) VALUES (?, ?)",
+                         ((ip["id"], t["id"]) for t in included if (t["mtime"] or 0) < since))
+    conn.execute("INSERT OR REPLACE INTO ipod_pending(ipod_id, track_ids, planned_at) VALUES (?, ?, ?)",
+                 (ip["id"], json.dumps([t["id"] for t in included]), time.time()))
+    conn.commit()
+
+
+# How many added albums an Activity row lists (the count covers the rest).
+ADDED_ALBUMS_SHOWN = 60
+
+
+def _settle_sync(ip) -> dict:
+    """The sync finished: work out the albums it added, and record what the iPod now holds."""
+    conn = state.conn
+    row = conn.execute("SELECT track_ids FROM ipod_pending WHERE ipod_id=?", (ip["id"],)).fetchone()
+    if not row:
+        return {}
+    now_on = set(json.loads(row["track_ids"]))
+    before = {r[0] for r in conn.execute("SELECT track_id FROM ipod_tracks WHERE ipod_id=?", (ip["id"],))}
+    added = now_on - before
+    albums: dict[str, dict] = {}
+    for chunk in (sorted(added)[i:i + 500] for i in range(0, len(added), 500)):
+        marks = ",".join("?" * len(chunk))
+        for t in conn.execute(f"SELECT rel_path, artist, album, year FROM tracks WHERE id IN ({marks})", chunk):
+            folder = t["rel_path"].rsplit("/", 1)[0] if "/" in t["rel_path"] else ""
+            a = albums.setdefault(folder, {"folder": folder, "artist": t["artist"], "album": t["album"],
+                                           "year": t["year"], "tracks": 0})
+            a["tracks"] += 1
+    conn.execute("DELETE FROM ipod_tracks WHERE ipod_id=?", (ip["id"],))
+    conn.executemany("INSERT INTO ipod_tracks(ipod_id, track_id) VALUES (?, ?)", ((ip["id"], t) for t in now_on))
+    conn.execute("DELETE FROM ipod_pending WHERE ipod_id=?", (ip["id"],))
+    listed = sorted(albums.values(), key=lambda a: ((a["artist"] or "").casefold(), a["year"] or 0, a["folder"]))
+    return {"added_albums": len(listed), "added_tracks": sum(a["tracks"] for a in listed),
+            "albums": listed[:ADDED_ALBUMS_SHOWN]}
 
 
 @router.get("/api/host/ipods/{sig}/art/{rel_path:path}", dependencies=[Depends(require_host)])
@@ -613,6 +658,7 @@ def host_report(sig: str, body: Report):
         elif ip:
             state.conn.execute("UPDATE ipods SET last_sync=?, last_status=? WHERE id=?",
                                (now, f"{body.status}: {body.message}"[:300], ip["id"]))
-            _activity(ip["user_id"], ip["id"], "sync", body.message, body.stats | {"status": body.status})
+            added = _settle_sync(ip) if body.status in ("ok", "warning") else {}
+            _activity(ip["user_id"], ip["id"], "sync", body.message, body.stats | added | {"status": body.status})
         state.conn.commit()
     return {"ok": True}
