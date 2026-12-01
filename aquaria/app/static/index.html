@@ -1749,11 +1749,12 @@ const sameUrl = (a, b) => { try {
 
 function go(url, replace=false){
   if(url === location.pathname) return route();
+  SCROLL.set(curUrl(), window.scrollY);
   // Remember the page this one was opened from (a replace keeps the original's).
   const from = replace ? history.state?.from : curUrl();
   history[replace ? "replaceState" : "pushState"]({inapp:true, from}, "", url);
   window.scrollTo(0, 0);
-  route();
+  return route();
 }
 
 document.addEventListener("click", e=>{
@@ -1762,7 +1763,10 @@ document.addEventListener("click", e=>{
   e.preventDefault();
   const href = a.getAttribute("href");
   if(a.hasAttribute("data-back") && history.state?.inapp && sameUrl(history.state.from, href)) history.back();
-  else go(href);
+  else if(a.classList.contains("tab") && SCROLL.has(href)){       // back to where that tab was
+    const y = SCROLL.get(href);
+    Promise.resolve(go(href)).then(()=>requestAnimationFrame(()=>window.scrollTo(0, y)));
+  } else go(href);
 });
 window.addEventListener("popstate", route);
 
@@ -1771,10 +1775,43 @@ const TAB_OF = {library:"library", artists:"library", albums:"library", artist:"
                 activity:"activity", ipod:"ipod", files:"files"};
 // (user / users / login / signup pages don't belong to a tab)
 
+// ── Tabs remember where you left them (per window) ──────────────────────────
+// Library / Playlists / Activity / My iPod / Files each reopen at their last page and scroll
+// position. Files, opened for the first time in a window, starts at your spot in the library
+// (the folder or album you were looking at, an artist's own folder). Clicking the tab you're
+// already on goes to that tab's start.
+const TAB_HOME = {library:"/library", playlists:"/playlists", activity:"/activity", ipod:"/ipod", files:"/files"};
+const SCROLL = new Map();                 // page URL -> scrollY, remembered on the way out
+const tabMemo = (t, v) => { try {
+  return v === undefined ? sessionStorage.getItem("aquaria.tab." + t) : sessionStorage.setItem("aquaria.tab." + t, v);
+} catch(_){ return null; } };
+
+function filesSpot(url){
+  const [head, ...rest] = new URL(url, location.origin).pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const at = rest.join("/");
+  if(head === "library" || head === "album") return fUrl(at);
+  if(head === "artist"){
+    const d = Object.values(ARTDIRS).find(x=>(x.artist || "").toLowerCase() === at.toLowerCase());
+    if(d) return fUrl(d.rel_dir);
+  }
+  return "/files";
+}
+
+function updateTabs(head){
+  const cur = TAB_OF[head];
+  if(cur) tabMemo(cur, curUrl());
+  document.querySelectorAll(".tab").forEach(t=>{
+    const k = t.dataset.tab;
+    t.setAttribute("href", k === cur ? TAB_HOME[k]
+      : tabMemo(k) || (k === "files" ? filesSpot(cur === "library" ? curUrl() : tabMemo("library") || "/library") : TAB_HOME[k]));
+  });
+}
+
 function route(){
   NAV++;
   const [head, ...rest] = location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   if(!head) return go("/library", true);
+  updateTabs(head);
   const tab = TAB_OF[head];
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("active", t.dataset.tab===tab));
   closePop();
