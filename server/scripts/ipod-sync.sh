@@ -205,11 +205,11 @@ if [[ "$MODE" == "aquaria" ]]; then
     --human-readable \
     --stats \
     --info=progress2 \
-    --exclude='.DS_Store' \
-    --exclude='._*' \
+    --filter='-p .DS_Store' \
+    --filter='-p ._*' \
     --exclude='.Spotlight-*' \
     --exclude='.Trashes' \
-    --exclude='*.tmp' \
+    --filter='-p *.tmp' \
     --log-file="$LOGFILE" \
     --log-file-format='%t [rsync] %o %f (%b bytes)' \
     "$STAGE/music/" \

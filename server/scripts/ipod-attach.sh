@@ -128,7 +128,9 @@ fi
 
 aq_report --status unmounting
 note "writing the last changes to the iPod — don't unplug yet"
-sync
+# Flush the iPod's filesystem only: a bare `sync` also waits on every other disk, so a busy or
+# stalled library drive would hold the iPod at "don't unplug yet" for as long as it takes.
+sync -f "$MP" 2>/dev/null || sync
 if (( OWN )); then
   umount "$MP"; urc=$?
   if [[ ! -b "$DEV" ]]; then
