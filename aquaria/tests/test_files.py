@@ -16,11 +16,11 @@ def test_browse(client):
     assert root["disk"]["total"] > 0
     (lib(client) / ALBUM / ".DS_Store").write_text("x")
     a = client.get("/api/files", params={"path": ALBUM}).json()
-    assert a["album"] is True and a["dirs"] == []
+    assert a["album"] == ALBUM and a["dirs"] == []
     assert [(f["name"], f["kind"]) for f in a["files"]] == [("01 - 360.flac", "audio"), ("02 - Club classics.flac", "audio"),
                                                           ("cover.jpg", "image")]
     artist = client.get("/api/files", params={"path": "0_POP/Charli XCX"}).json()
-    assert artist["album"] is False and {"name": "artist.jpg"} .items() <= next(
+    assert artist["album"] is None and {"name": "artist.jpg"} .items() <= next(
         f for f in artist["files"] if f["name"] == "artist.jpg").items()
     assert client.get("/api/files", params={"path": "../.."}).status_code == 400
     assert client.get("/api/files", params={"path": "0_POP/nope"}).status_code == 404
@@ -57,7 +57,7 @@ def test_move_several_into_a_new_folder(client):
     assert r["count"] == 2 and r["tracks"] == 2 and len(r["failed"]) == 1
     assert r["message"].startswith("Moved 2 items (2 tracks) — no playlists referenced it · couldn't move “nope.flac”")
     assert (lib(client) / ALBUM).is_dir()                       # emptied folder stays, as in Finder
-    assert client.get("/api/files", params={"path": "0_POP/Singles"}).json()["album"] is True
+    assert client.get("/api/files", params={"path": "0_POP/Singles"}).json()["album"] == "0_POP/Singles"
 
 
 def test_upload(client):

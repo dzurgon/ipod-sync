@@ -50,6 +50,29 @@ def refresh_folder_images(conn, root: Path) -> int:
     return changed
 
 
+# Bumped by every scan: pages compare it to notice the library changed (any window, any cause).
+VERSION = 0
+# fingerprint() of the folders as the last scan saw them — the autoscanner rescans when it differs.
+LAST_FP: str | None = None
+
+
+def fingerprint(*roots: Path) -> str:
+    """Cheap signature of a tree: every folder and its mtime. A folder's mtime changes when
+    anything inside it is added, removed or renamed, so this catches changes made in Files,
+    by Syncthing, Finder or a torrent client — a few ms for a few hundred folders."""
+    import hashlib
+    import os
+    h = hashlib.sha1()
+    for root in roots:
+        for dp, dns, _ in os.walk(root):
+            dns[:] = sorted(d for d in dns if not d.startswith("."))
+            try:
+                h.update(f"{dp}\0{os.stat(dp).st_mtime_ns}\n".encode())
+            except OSError:
+                pass
+    return h.hexdigest()
+
+
 def norm_key(s: str) -> str:
     """Normalize a name for dedupe/matching: fold case, strip accents & punctuation."""
     if not s:
@@ -63,8 +86,10 @@ def norm_key(s: str) -> str:
 
 def scan(conn, music_root: str | Path) -> dict:
     """Full rescan. Returns a summary dict."""
+    global VERSION, LAST_FP
     root = Path(music_root)
     started = time.time()
+    fp = fingerprint(root)                      # before walking: changes during the scan rescan
     seen: set[str] = set()
     artist_dirs: dict[str, tuple[str, str]] = {}   # rel_dir -> (artist_key, artist)
     genre_dirs: dict[str, str] = {}                # rel_dir -> genre label
@@ -152,6 +177,8 @@ def scan(conn, music_root: str | Path) -> dict:
         "SELECT id, title, album, artist, COALESCE(genre,'') FROM tracks"
     )
     conn.commit()
+    VERSION += 1
+    LAST_FP = fp
 
     return {
         "ok": True,

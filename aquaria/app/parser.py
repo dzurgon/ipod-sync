@@ -73,6 +73,10 @@ _TRACK_RE = re.compile(
 # Legacy/messy playlist album strings, e.g. "(2023) yeule - softscars [FLAC]".
 # Year leads, "[FLAC]"/"[16-44]" junk tags trail. We normalise these so old
 # playlists still resolve against the re-structured library.
+# A disc folder inside an album folder: "Disc 1", "CD2", "Disk 01 - Mono [PC-108]".
+# Its tracks belong to the album above it, on that disc.
+_DISC_DIR_RE = re.compile(r"^(?:disc|disk|cd)\s*[-_.]?\s*(?P<disc>\d{1,2})(?!\d)", re.IGNORECASE)
+
 _LEADING_YEAR_RE = re.compile(r"^\s*\((?P<year>\d{4})\)\s*")
 _JUNK_TAG_RE = re.compile(r"\s*\[[^\]]*\]\s*$")
 
@@ -130,6 +134,25 @@ def split_artist_album(folder: str) -> tuple[Optional[str], str]:
     if not m:
         return None, folder
     return m.group("artist").strip(), m.group("album").strip()
+
+
+def disc_of_folder(name: str) -> Optional[int]:
+    """'Disc 2 - Mono [PC-108]' -> 2; anything else -> None."""
+    m = _DISC_DIR_RE.match(name)
+    return int(m.group("disc")) if m else None
+
+
+def album_folder_of(rel_path: str) -> str:
+    """The folder that IS the album a track belongs to — [genre/]Artist/Album or
+    [genre/]Artist - Album — with any Disc N folder under it folded in."""
+    dirs = list(PurePosixPath(rel_path.strip("/")).parts[:-1])
+    g = 1 if dirs and parse_genre(dirs[0])[0] is not None else 0
+    if len(dirs) - g >= 2 and disc_of_folder(dirs[-1]) is not None:
+        dirs = dirs[:-1]
+    rest = dirs[g:]
+    if len(rest) >= 2:
+        return "/".join(dirs[:g + 2])
+    return "/".join(dirs)
 
 
 def parse_track_filename(filename: str) -> tuple[Optional[int], Optional[int], str]:
@@ -194,6 +217,11 @@ def parse_rel_path(rel_path: str) -> Optional[ParsedTrack]:
             genre, genre_order = g, order
             dirs = dirs[1:]
 
+    # A "Disc N" folder belongs to the album above it.
+    folder_disc = disc_of_folder(dirs[-1]) if len(dirs) >= 2 else None
+    if folder_disc is not None:
+        dirs = dirs[:-1]
+
     artist = ""
     album_raw = ""
     artist_inferred = False
@@ -217,6 +245,7 @@ def parse_rel_path(rel_path: str) -> Optional[ParsedTrack]:
 
     album, year = split_year(album_raw)
     disc_no, track_no, title = parse_track_filename(filename)
+    disc_no = disc_no or folder_disc
 
     return ParsedTrack(
         rel_path=str(rel),

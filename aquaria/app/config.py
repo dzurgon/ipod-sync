@@ -23,6 +23,10 @@ SYNC_REQUEST_DIR = Path(os.environ.get("AQUARIA_SYNC_REQUESTS", DB_PATH.parent /
 # Playlist cover images, <playlist id>.jpg.
 COVERS_DIR = Path(os.environ.get("AQUARIA_COVERS", DB_PATH.parent / "playlist-covers"))
 
+# How often (seconds) to check the music folder for changes made outside Aquaria and rescan.
+# 0 turns it off. Checking is a walk of the folders only (milliseconds).
+AUTOSCAN_SECS = float(os.environ.get("AQUARIA_AUTOSCAN_SECS", "10"))
+
 # Files deleted from the Files view wait here (outside the music folder: not indexed, not
 # synced) for TRASH_DAYS before they're removed for good.
 TRASH_DIR = Path(os.environ.get("AQUARIA_TRASH", DB_PATH.parent / "trash"))

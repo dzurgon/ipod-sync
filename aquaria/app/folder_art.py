@@ -110,11 +110,31 @@ def genre_lookup(genre: str) -> str | None:
 
 
 # What the album page shows as the cover (GET /art), in order.
-ALBUM_ART_NAMES = ("cover.jpg", "cover.png", "cover.jpeg", "cover.webp", "folder.jpg")
+# Album art file names, best first, matched in any capitalisation (Cover.jpg, FOLDER.JPG…).
+ALBUM_ART_NAMES = ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
+                   "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.jpeg", "front.png",
+                   "album.jpg", "albumart.jpg")
+
+
+def _cover_in(folder: Path) -> Path | None:
+    try:
+        files = {p.name.lower(): p for p in folder.iterdir() if p.is_file()}
+    except OSError:
+        return None
+    return next((files[n] for n in ALBUM_ART_NAMES if n in files), None)
+
 
 
 def album_cover(folder: Path) -> Path | None:
-    return next((folder / n for n in ALBUM_ART_NAMES if (folder / n).is_file()), None)
+    """cover.jpg (etc.) in the album folder, else in its first disc folder that has one."""
+    hit = _cover_in(folder)
+    if hit or not folder.is_dir():
+        return hit
+    for sub in sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        hit = _cover_in(sub)
+        if hit:
+            return hit
+    return None
 
 
 def missing_album_covers(conn, music_root: Path) -> list[dict]:
@@ -206,11 +226,12 @@ def kind_of(conn, rel_dir: str) -> tuple[str, str] | None:
         row = conn.execute(f"SELECT {col} AS name FROM {table} WHERE rel_dir=?", (rel_dir,)).fetchone()
         if row:
             return kind, row["name"]
-    # An album folder is one with tracks directly inside it.
+    # An album folder: the folder its tracks belong to (Disc N folders under it count).
+    from .parser import album_folder_of
     row = conn.execute(
-        "SELECT album FROM tracks WHERE substr(rel_path, 1, length(:d) + 1) = :d || '/' "
-        "AND instr(substr(rel_path, length(:d) + 2), '/') = 0 LIMIT 1", {"d": rel_dir}).fetchone()
-    return ("album", row["album"]) if row else None
+        "SELECT album, rel_path FROM tracks WHERE substr(rel_path, 1, length(:d) + 1) = :d || '/' LIMIT 1",
+        {"d": rel_dir}).fetchone()
+    return ("album", row["album"]) if row and album_folder_of(row["rel_path"]) == rel_dir else None
 
 
 COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp")

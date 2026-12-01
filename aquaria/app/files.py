@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from . import accounts, config, indexer, moves, playlists, state
 from .indexer import IMAGE_EXTS
-from .parser import is_audio
+from .parser import album_folder_of, is_audio
 
 router = APIRouter()
 
@@ -124,11 +124,13 @@ def list_dir(path: str = ""):
     key = lambda e: e["name"].casefold()
     dirs.sort(key=key)
     files.sort(key=key)
-    tracks = state.conn.execute(
-        "SELECT COUNT(*) FROM tracks WHERE substr(rel_path, 1, length(:a) + 1) = :a || '/' "
-        "AND instr(substr(rel_path, length(:a) + 2), '/') = 0", {"a": rel}).fetchone()[0] if rel else 0
+    # The album this folder is (or is a disc of) — for "Open album"; None for artist/genre folders.
+    one = state.conn.execute("SELECT rel_path FROM tracks WHERE substr(rel_path, 1, length(:a) + 1) = :a || '/' "
+                             "LIMIT 1", {"a": rel}).fetchone() if rel else None
+    af = album_folder_of(one["rel_path"]) if one else None
+    album = af if af and (af == rel or rel.startswith(af + "/")) else None
     du = shutil.disk_usage(d)
-    return {"path": rel, "dirs": dirs, "files": files, "album": tracks > 0,
+    return {"path": rel, "dirs": dirs, "files": files, "album": album,
             "disk": {"free": du.free, "total": du.total}}
 
 

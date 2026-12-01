@@ -284,6 +284,8 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .crop{user-select:none;-webkit-user-select:none}
   .crop img{position:absolute;left:0;top:0;transform-origin:0 0;user-select:none;-webkit-user-drag:none;max-width:none;pointer-events:none}
   .crop::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 2px rgba(255,255,255,.6);border-radius:12px;pointer-events:none}
+  /* artist photos: dim everything outside the circle the avatar will show */
+  .crop.round::after{border-radius:50%;box-shadow:0 0 0 999px rgba(0,0,0,.55),inset 0 0 0 2px rgba(255,255,255,.75)}
   .modal .zoom{display:flex;align-items:center;gap:10px;margin:12px 0}
   .modal .zoom input{flex:1;accent-color:var(--aqua)}
 
@@ -474,6 +476,31 @@ async function loadStats(){
     `${s.tracks} tracks · ${s.albums} albums · ${s.artists} artists · ${s.genres} genres`;
   return s;
 }
+
+// The library changed (a rename here, a change in Files, another window, Syncthing, a torrent…):
+// the server bumps `version` on every rescan, and Library / Files pages quietly redraw in
+// place — same page, same scroll — so the two views never disagree. Not while you're typing,
+// in a dialog, or uploading.
+let LIBV = null, UPLOADING = false;
+const LIVE_PAGES = new Set(["library", "artists", "albums", "artist", "album", "files"]);
+async function checkLibrary(){
+  if(document.hidden) return;
+  let s; try { s = await api("/api/stats"); } catch(_){ return; }
+  if(LIBV === null || s.version === LIBV) { LIBV = s.version; return; }
+  const head = location.pathname.split("/")[1], el = document.activeElement;
+  const busy = UPLOADING || document.querySelector(".modal") || (el && el.closest("#panel") && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  if(LIVE_PAGES.has(head) && busy) return;              // try again next time
+  LIBV = s.version;
+  $("#stats").textContent = `${s.tracks} tracks · ${s.albums} albums · ${s.artists} artists · ${s.genres} genres`;
+  if(!LIVE_PAGES.has(head)) return;
+  const y = window.scrollY;
+  IMGV = Date.now(); TREE = null;
+  await loadArtDirs().catch(()=>{});
+  await route();
+  requestAnimationFrame(()=>window.scrollTo(0, y));
+}
+setInterval(checkLibrary, 8000);
+document.addEventListener("visibilitychange", checkLibrary);
 
 async function loadMe(){
   const r = await api("/api/auth/me");
@@ -865,13 +892,14 @@ function backdropClose(m, close){
   m.addEventListener("click", e=>{ if(e.target === m && down === m) close(); down = null; });
 }
 
-function cropSquare(file){
+// round: artist photos — shows the circle the avatar will show (the saved image stays square).
+function cropSquare(file, {round = false, title = "Crop cover"} = {}){
   if(!file) return Promise.resolve(null);
   return new Promise(resolve=>{
     const m = document.createElement("div"); m.className = "modal";
-    m.innerHTML = `<div class="box" role="dialog" aria-label="Crop cover">
-      <h3 style="margin:0 0 10px">Crop cover</h3>
-      <div class="crop"><img alt="" draggable="false"></div>
+    m.innerHTML = `<div class="box" role="dialog" aria-label="${esc(title)}">
+      <h3 style="margin:0 0 10px">${esc(title)}</h3>
+      <div class="crop${round ? " round" : ""}"><img alt="" draggable="false"></div>
       <div class="zoom">➖<input type="range" min="1" max="5" step="0.01" value="1" aria-label="Zoom">➕</div>
       <div class="sub" style="margin:0 0 12px">Drag to move · scroll, pinch or slide to zoom</div>
       <div class="bar" style="justify-content:flex-end;gap:8px">
@@ -1063,10 +1091,12 @@ function wireArtistHeader(dirs, rerender){
     } catch(err){ toast(err.message); rerender(); }
   };
   $("#artUpload").onchange = async e => {
-    const f = e.target.files[0]; if(!f) return;
+    const genre = "genre" in dirs[0];                 // genre artwork is square; artist photos round
+    const f = await cropSquare(e.target.files[0], genre ? {title: "Crop artwork"} : {round: true, title: "Crop photo"});
+    e.target.value = ""; if(!f) return;
     try {
       for(const d of dirs){
-        const fd = new FormData(); fd.append("rel_dir", d.rel_dir); fd.append("file", f);
+        const fd = new FormData(); fd.append("rel_dir", d.rel_dir); fd.append("file", f, "photo.jpg");
         await api("/api/folder-art/upload", {method:"POST", body:fd});
       }
       done("Photo uploaded");
@@ -1980,7 +2010,7 @@ async function renderFiles(rel){
       <button class="btn" id="fNew">＋ New folder</button>
       <button class="btn" id="fUp">⤒ Upload files</button>
       <button class="btn" id="fUpDir">⤒ Upload folder</button>
-      ${d.album ? `<a class="btn" data-link href="/album/${enc(d.path)}">💿 Open album</a>` : ""}
+      ${d.album ? `<a class="btn" data-link href="/album/${enc(d.album)}">💿 Open album</a>` : ""}
       <span class="grow"></span>
       <span class="sub" style="margin:0">${fBytes(d.disk.free)} free</span>
       <a class="btn" data-link href="/files?view=trash">🗑 Trash</a>
@@ -2112,6 +2142,10 @@ function fPut(rel, file, replace, onprog){
 
 async function fUpload(items){
   if(!items.length) return;
+  UPLOADING = true;
+  try { await fUploadAll(items); } finally { UPLOADING = false; }
+}
+async function fUploadAll(items){
   const base = FDIR.path, total = items.reduce((s,i)=>s+i.file.size, 0);
   let done = 0, sent = 0;
   const conflicts = [], failed = [];
@@ -2328,6 +2362,7 @@ function wireSearch(){
   await loadMe();
   loadUsers(); loadPlaylists();
   const s = await loadStats();
+  LIBV = s.version;
   route();
   // First boot: the server indexes in the background — poll until tracks appear.
   if(!s.tracks){

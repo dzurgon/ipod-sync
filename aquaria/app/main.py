@@ -39,7 +39,19 @@ def _scan_and_sync() -> dict:
         summary = indexer.scan(conn, config.MUSIC_ROOT)
         owner = playlists.ensure_user(conn, config.DEFAULT_USER)
         summary["playlists"] = playlists.sync_dir(conn, config.PLAYLIST_DIR, owner)
+        files.reresolve(conn)
     return summary
+
+
+def _autoscan(stop: threading.Event) -> None:
+    """Rescan when the music folder changed on disk — whoever changed it (Files, Syncthing,
+    Finder, a torrent client) — so Library always matches what Files shows."""
+    while not stop.wait(config.AUTOSCAN_SECS):
+        try:
+            if indexer.LAST_FP is not None and indexer.fingerprint(config.MUSIC_ROOT) != indexer.LAST_FP:
+                _scan_and_sync()
+        except Exception as e:                          # never let the loop die
+            print(f"autoscan: {e}", flush=True)
 
 
 # Sends recorded plays to nucOS in the background (idle without NUCOS_URL / NUCOS_TOKEN).
@@ -53,7 +65,11 @@ async def lifespan(_app):
     threading.Thread(target=_scan_and_sync, daemon=True).start()
     worker = NUCOS = nucos.Worker(conn, write_lock)
     worker.start()
+    stop = threading.Event()
+    if config.AUTOSCAN_SECS > 0:
+        threading.Thread(target=_autoscan, args=(stop,), daemon=True).start()
     yield
+    stop.set()
     worker.stop()
 
 
@@ -102,7 +118,8 @@ def get_stats():
         "SELECT COUNT(*) n, COUNT(DISTINCT artist_key) a, "
         "COUNT(DISTINCT artist_key||album_key) al, COUNT(DISTINCT genre) g FROM tracks"
     ).fetchone()
-    return {"tracks": row["n"], "artists": row["a"], "albums": row["al"], "genres": row["g"]}
+    return {"tracks": row["n"], "artists": row["a"], "albums": row["al"], "genres": row["g"],
+            "version": indexer.VERSION}       # changes whenever the library is rescanned
 
 
 # ── Media (audio + art) ──────────────────────────────────────────────────────

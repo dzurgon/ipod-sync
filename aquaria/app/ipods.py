@@ -39,7 +39,7 @@ from pydantic import BaseModel
 from . import config, folder_art, indexer, moves, playlists, plays, state, tags
 from .indexer import IMAGE_EXTS
 from .accounts import require_user
-from .parser import parse_genre
+from .parser import album_folder_of, parse_genre
 
 router = APIRouter()
 
@@ -342,7 +342,7 @@ def _current_album(al: dict) -> None:
 def _album_track(folder: str):
     return state.conn.execute(
         "SELECT artist, album, year FROM tracks WHERE substr(rel_path, 1, length(:f) + 1) = :f || '/' "
-        "AND instr(substr(rel_path, length(:f) + 2), '/') = 0 LIMIT 1", {"f": folder}).fetchone()
+        "LIMIT 1", {"f": folder}).fetchone()
 
 
 # ── Host API (ipod-sync.sh on the server; shared-token auth) ─────────────────
@@ -492,7 +492,7 @@ def _settle_sync(ip) -> dict:
     for chunk in (sorted(added)[i:i + 500] for i in range(0, len(added), 500)):
         marks = ",".join("?" * len(chunk))
         for t in conn.execute(f"SELECT rel_path, artist, album, year FROM tracks WHERE id IN ({marks})", chunk):
-            folder = t["rel_path"].rsplit("/", 1)[0] if "/" in t["rel_path"] else ""
+            folder = album_folder_of(t["rel_path"])
             a = albums.setdefault(folder, {"folder": folder, "artist": t["artist"], "album": t["album"],
                                            "year": t["year"], "tracks": 0})
             a["tracks"] += 1

@@ -24,6 +24,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AQUARIA_PLAYLIST_DIR", str(pls))
     monkeypatch.setenv("AQUARIA_DB", str(data / "aquaria.db"))
     monkeypatch.setenv("AQUARIA_HOST_TOKEN", "host-secret")
+    monkeypatch.setenv("AQUARIA_AUTOSCAN_SECS", "0")          # tests drive scans themselves
     from app import accounts, config, ipods, main, state
     for m in (config, state, accounts, ipods):
         importlib.reload(m)

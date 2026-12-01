@@ -15,6 +15,8 @@ ARCHITECTURE.md. `albums` below is the shared album aggregation the views build 
 
 from __future__ import annotations
 
+from .parser import album_folder_of
+
 
 def _albums(conn, where: str = "", params: tuple = ()) -> list[dict]:
     """Aggregate tracks into album rows. One row per (artist_key, album_key, year)."""
@@ -33,8 +35,8 @@ def _albums(conn, where: str = "", params: tuple = ()) -> list[dict]:
     rows = conn.execute(sql, params).fetchall()
     out = []
     for r in rows:
-        # album folder = dirname of any track in it
-        folder = "/".join(r["sample_path"].split("/")[:-1])
+        # the album's own folder (Disc N folders folded in)
+        folder = album_folder_of(r["sample_path"])
         out.append({
             "artist": r["artist"] or "Unknown Artist",
             "artist_key": r["artist_key"],
@@ -129,11 +131,12 @@ def album_folder(conn, folder: str) -> str:
 def album_tracks(conn, folder: str) -> list[dict]:
     rows = conn.execute(
         "SELECT rel_path, disc_no, track_no, title, ext, year, album, artist, genre "
-        "FROM tracks WHERE substr(rel_path, 1, length(:f) + 1) = :f || '/' "
-        "ORDER BY disc_no, track_no, title",
+        "FROM tracks WHERE substr(rel_path, 1, length(:f) + 1) = :f || '/'",
         {"f": folder},
     ).fetchall()
-    return [dict(r) for r in rows]
+    # disc, then the sub-folder it sits in (discs without numbers), then track number
+    key = lambda r: (r["disc_no"] or 0, r["rel_path"].rsplit("/", 1)[0], r["track_no"] or 0, r["title"] or "")
+    return [dict(r) for r in sorted(rows, key=key)]
 
 
 def search(conn, query: str, limit: int = 50) -> dict:
