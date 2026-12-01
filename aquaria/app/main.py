@@ -78,6 +78,7 @@ def get_library(view: str = Query("artist", pattern="^(genre|artist|all_albums)$
 
 @app.get("/api/album")
 def get_album(folder: str):
+    folder = library.album_folder(conn, folder)      # renamed / moved since that link was made?
     tracks = library.album_tracks(conn, folder)
     if not tracks:
         raise HTTPException(404, "album not found")
@@ -107,10 +108,12 @@ def get_stats():
 # ── Media (audio + art) ──────────────────────────────────────────────────────
 
 def _music_file(rel_path: str) -> Path:
-    f = (config.MUSIC_ROOT / rel_path).resolve()
-    if config.MUSIC_ROOT.resolve() not in f.parents or not f.is_file():
-        raise HTTPException(404)
-    return f
+    """A library file — by its current path, or one it had before a rename / move."""
+    for rel in (rel_path, moves.current_path(conn, rel_path)):
+        f = (config.MUSIC_ROOT / rel).resolve()
+        if config.MUSIC_ROOT.resolve() in f.parents and f.is_file():
+            return f
+    raise HTTPException(404)
 
 
 def _attachment(filename: str) -> dict:
@@ -195,6 +198,8 @@ def stream(rel_path: str):
 def art(folder: str, request: Request):
     root = config.MUSIC_ROOT.resolve()
     d = (root / folder).resolve()
+    if not d.is_dir():                               # renamed / moved since that link was made
+        d = (root / moves.current_path(conn, folder)).resolve()
     p = folder_art.album_cover(d) if root in d.parents else None
     if not p:
         raise HTTPException(404, "no art")
@@ -249,7 +254,7 @@ def download_track(rel_path: str):
 
 @app.get("/download/album")
 def download_album(folder: str):
-    tracks = library.album_tracks(conn, folder)
+    tracks = library.album_tracks(conn, library.album_folder(conn, folder))
     if not tracks:
         raise HTTPException(404, "album not found")
     album_dir = _music_file(tracks[0]["rel_path"]).parent
@@ -299,7 +304,8 @@ class NewPlaylist(BaseModel):
 
 
 class PlaylistPatch(BaseModel):
-    is_public: bool
+    is_public: bool | None = None
+    about: str | None = None          # the owner's own "About" text; "" clears it
 
 
 class AddTracks(BaseModel):
@@ -354,7 +360,10 @@ def get_playlist(playlist_id: int, user: dict | None = Depends(current_user)):
 def patch_playlist(playlist_id: int, body: PlaylistPatch, user: dict = Depends(require_user)):
     _own_playlist(playlist_id, user)
     with write_lock:
-        playlists.set_public(conn, playlist_id, body.is_public)
+        if body.is_public is not None:
+            playlists.set_public(conn, playlist_id, body.is_public)
+        if body.about is not None:
+            playlists.set_about(conn, playlist_id, body.about)
     return playlists.get_playlist(conn, playlist_id, user["id"])
 
 
@@ -363,7 +372,7 @@ def add_tracks(playlist_id: int, body: AddTracks, user: dict = Depends(require_u
     _own_playlist(playlist_id, user)
     rels = list(body.rel_paths)
     if body.folder:
-        rels += [t["rel_path"] for t in library.album_tracks(conn, body.folder)]
+        rels += [t["rel_path"] for t in library.album_tracks(conn, library.album_folder(conn, body.folder))]
     with write_lock:
         added = playlists.add_tracks(conn, playlist_id, rels)
     return {"added": added}
@@ -459,6 +468,7 @@ def folder_art_list():
 
 @app.post("/api/folder-art/fetch", dependencies=[Depends(require_user)])
 def folder_art_fetch(body: FolderRef):
+    body.rel_dir = moves.resolve(conn, body.rel_dir.strip("/")) or body.rel_dir   # renamed since?
     if (folder_art.kind_of(conn, body.rel_dir) or ("",))[0] == "album":
         try:
             got = folder_art.fetch_album(conn, config.MUSIC_ROOT, body.rel_dir)
@@ -616,7 +626,7 @@ def move_folder(body: MoveFolder):
 def _blurb_subject(kind: str, folder: str, name: str) -> tuple[str, str, str]:
     """(cache key, album, artist) for an album folder or an artist name."""
     if kind == "album":
-        tracks = library.album_tracks(conn, folder)
+        tracks = library.album_tracks(conn, library.album_folder(conn, folder))
         if not tracks:
             raise HTTPException(404, "album not found")
         t = tracks[0]
@@ -657,6 +667,15 @@ def hide_blurb(body: HideBlurb):
         conn.execute("UPDATE blurbs SET hidden=1 WHERE kind=? AND key=?", (body.kind, body.key))
         conn.commit()
     return {"ok": True}
+
+
+@app.get("/api/moved")
+def where_now(path: str):
+    """Where a library path is now (it may have been renamed or moved), or 404."""
+    now = moves.resolve(conn, path.strip("/"))
+    if now is None:
+        raise HTTPException(404, "not in the library")
+    return {"path": now, "moved": now != path.strip("/")}
 
 
 # ── Scan ─────────────────────────────────────────────────────────────────────

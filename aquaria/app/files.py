@@ -93,6 +93,8 @@ def reresolve(conn) -> int:
 
 @router.get("/api/files", dependencies=OWNER)
 def list_dir(path: str = ""):
+    if _clean(path) and not _path(path, must_exist=False).exists():
+        path = moves.current_path(state.conn, _clean(path))      # renamed / moved since
     d = _path(path)
     if not d.is_dir():
         raise HTTPException(400, "that's a file, not a folder")

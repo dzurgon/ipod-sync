@@ -350,9 +350,9 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .about-h{font-size:12px;letter-spacing:1.2px;text-transform:uppercase;color:var(--aqua-dim);margin-bottom:6px}
   .about-t{font-size:13.5px;line-height:1.55;color:var(--ink)}
   .about-t p{margin:0 0 8px}
-  .about-t.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
-  .about-t.clamp p{display:inline}
-  .about-t.clamp p+p::before{content:" "}
+  /* four lines, paragraphs kept; a soft fade marks that there's more */
+  .about-t.clamp{max-height:calc(1.55em * 4);overflow:hidden}
+  .about-t.clamp.cut{-webkit-mask-image:linear-gradient(#000 60%,transparent);mask-image:linear-gradient(#000 60%,transparent)}
   .about-f{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;font-size:12px;color:var(--ink-dim);margin-top:4px}
   .about-f a{color:var(--aqua)}
   .about-own{margin-left:auto}
@@ -986,9 +986,10 @@ function drawAbout(kind, params, b, nav){
           · <a href="#" data-ab="refresh" title="Look it up again">↻ Refresh</a></span>` : ""}</div>`;
     const t = box.querySelector(".about-t"), more = box.querySelector('[data-ab="more"]');
     more.hidden = true;                          // shown only if the clamp actually cuts text
-    const fits = () => { more.hidden = t.classList.contains("clamp") && t.scrollHeight <= t.clientHeight + 2; };
+    const fits = () => { more.hidden = t.classList.contains("clamp") && t.scrollHeight <= t.clientHeight + 2;
+                         t.classList.toggle("cut", t.classList.contains("clamp") && !more.hidden); };
     new ResizeObserver(fits).observe(t);
-    more.onclick = e=>{ e.preventDefault(); const open = t.classList.toggle("clamp"); more.textContent = open ? "More" : "Less"; };
+    more.onclick = e=>{ e.preventDefault(); const open = t.classList.toggle("clamp"); t.classList.toggle("cut", open); more.textContent = open ? "More" : "Less"; };
   }
   box.querySelector('[data-ab="hide"]')?.addEventListener("click", async e=>{
     e.preventDefault(); await post("/api/blurb/hide", {kind: b.kind, key: b.key});
@@ -1089,6 +1090,14 @@ function countAlbums(n){ return n.albums.length + Object.values(n.kids).reduce((
 function renderFolder(body){
   let node = TREE;
   for(const p of PATH) node = node?.kids[p];
+  if(!node && PATH.length){                        // renamed / moved since this link was made?
+    const want = PATH.join("/"), nav = NAV;
+    api("/api/moved?path=" + encodeURIComponent(want))
+      .then(r=>{ if(nav === NAV && r.path !== want) go("/library/" + enc(r.path), true);
+                 else if(nav === NAV) notFound(`No folder at “${want}”`, "/library", "Library"); })
+      .catch(()=>{ if(nav === NAV) notFound(`No folder at “${want}”`, "/library", "Library"); });
+    return;
+  }
   if(!node){ PATH = []; node = TREE; }
   const crumbs = [`<a data-link href="/library">FLAC</a>`].concat(PATH.map((p,i)=>
     `<a data-link href="/library/${enc(PATH.slice(0,i+1).join("/"))}">${esc(i===0?genreLabel(p):p)}</a>`)).join(" / ");
@@ -1233,6 +1242,11 @@ async function renderAlbum(folder){
   try { al = await api("/api/album?folder="+encodeURIComponent(folder)); }
   catch(e){ if(nav === NAV) notFound(`No album at “${folder}”`, "/library", "Library"); return; }
   if(nav !== NAV) return;
+  if(al.folder !== folder){                        // renamed / moved since this link was made
+    folder = al.folder;
+    history.replaceState(history.state, "", "/album/" + enc(folder) + location.search);
+    updateTabs("album");
+  }
   const tracks = al.tracks;
   const parent = folder.split("/").slice(0,-1);
   const parentLabel = parent.length ? (parent.length===1 ? genreLabel(parent[0]) : parent[parent.length-1]) : "Library";
@@ -1271,7 +1285,8 @@ async function renderAlbum(folder){
   $("#addAll").onclick = e=>{ e.stopPropagation(); showAddPop(e.currentTarget, {folder}, tracks, {album:false}); };
   // Arrived from a search result / "Go to album": point at that song.
   const want = new URLSearchParams(location.search).get("track");
-  const hit = want && document.querySelector(`.row[data-rel="${CSS.escape(want)}"]`);
+  const hit = want && (document.querySelector(`.row[data-rel="${CSS.escape(want)}"]`)
+    || [...document.querySelectorAll(".row[data-rel]")].find(r=>r.dataset.rel.split("/").pop() === want.split("/").pop()));
   if(hit){ hit.classList.add("flash"); hit.scrollIntoView({block: "center"}); }
   if(ME?.owner) $("#renameAlbum").onclick = ()=>renameFolder(folder, to=>go("/album/" + enc(to), true));
   if(ME) $("#findCover").onclick = async e=>{
@@ -1335,6 +1350,49 @@ async function renderPlaylists(){
   };
 }
 
+// A playlist's About: written by its owner (nothing is looked up), read by everyone who can
+// see the playlist. Owners get "Write an About" / "Edit"; blank clears it.
+function drawPlAbout(pl, editing=false){
+  const box = $("#plAbout"); if(!box) return;
+  const mine = pl.is_mine;
+  if(editing){
+    box.innerHTML = `<form class="about" id="plAboutForm">
+      <div class="about-h">About this playlist</div>
+      <textarea class="text" name="about" rows="5" maxlength="2000" style="width:100%;resize:vertical;font:inherit;line-height:1.5"
+        placeholder="What's it for, what ties it together, when to play it…">${esc(pl.about || "")}</textarea>
+      <div class="about-f"><span data-count></span>
+        <span class="about-own"><button class="btn" type="button" data-x>Cancel</button>
+        <button class="btn primary">Save</button></span></div></form>`;
+    const f = $("#plAboutForm"), count = () => f.querySelector("[data-count]").textContent = `${f.about.value.length} / 2000`;
+    f.about.focus(); f.about.setSelectionRange(f.about.value.length, f.about.value.length); count();
+    f.about.oninput = count;
+    f.querySelector("[data-x]").onclick = () => drawPlAbout(pl);
+    f.onsubmit = async e=>{
+      e.preventDefault(); f.querySelector(".primary").disabled = true;
+      try {
+        const r = await post(`/api/playlists/${pl.id}`, {about: f.about.value}, "PATCH");
+        pl.about = r.about; toast(r.about ? "About saved" : "About removed"); drawPlAbout(pl);
+      } catch(err){ toast(err.message); f.querySelector(".primary").disabled = false; }
+    };
+    return;
+  }
+  if(!pl.about){
+    box.innerHTML = mine ? `<div style="margin:-6px 0 16px"><a href="#" class="sub" data-ab="edit" style="margin:0">＋ Write an About for this playlist</a></div>` : "";
+  } else {
+    box.innerHTML = `<div class="about"><div class="about-h">About this playlist</div>
+      <div class="about-t clamp">${pl.about.split(/\n+/).map(p=>`<p>${esc(p)}</p>`).join("")}</div>
+      <div class="about-f"><a href="#" data-ab="more">More</a>
+        <span>by <a data-link href="/user/${encodeURIComponent(pl.owner)}">${esc(pl.owner)}</a></span>
+        ${mine ? `<span class="about-own"><a href="#" data-ab="edit">✏️ Edit</a></span>` : ""}</div></div>`;
+    const t = box.querySelector(".about-t"), more = box.querySelector('[data-ab="more"]');
+    more.hidden = true;
+    new ResizeObserver(()=>{ more.hidden = t.classList.contains("clamp") && t.scrollHeight <= t.clientHeight + 2;
+                             t.classList.toggle("cut", t.classList.contains("clamp") && !more.hidden); }).observe(t);
+    more.onclick = e=>{ e.preventDefault(); const open = t.classList.toggle("clamp"); t.classList.toggle("cut", open); more.textContent = open ? "More" : "Less"; };
+  }
+  box.querySelector('[data-ab="edit"]')?.addEventListener("click", e=>{ e.preventDefault(); drawPlAbout(pl, true); });
+}
+
 async function renderPlaylist(pid){
   const nav = NAV;
   await loadPlaylists();
@@ -1364,6 +1422,7 @@ async function renderPlaylist(pid){
         </div>
       </div>
     </div>
+    <div id="plAbout"></div>
     ${pl.items.length ? `<div class="list tracks">${pl.items.map((it,i)=>`
       <div class="row ${it.rel_path?'':'missing'}" ${it.rel_path?`data-rel="${esc(it.rel_path)}"`:''}>
         <div class="num">${i+1}</div>
@@ -1380,6 +1439,7 @@ async function renderPlaylist(pid){
         </div>
       </div>`).join("")}</div>`
     : `<div class="empty">Empty${mine ? " — click “Add songs via search”, or use ⋯ on any album or song." : "."}</div>`}`;
+  drawPlAbout(pl);
   $("#playAll").onclick = ()=>play(playable, 0);
   $("#plQueue").onclick = e=>{ e.stopPropagation();
     showAddPop(e.currentTarget, {rel_paths: playable.map(t=>t.rel_path)}, playable, {album:false}); };
@@ -1716,7 +1776,9 @@ function actMessage(a){
 // A sync row that added albums opens to list them: cover, artist (→ artist page), album (→ album).
 function addedAlbums(d){
   const more = d.added_albums - d.albums.length;
-  return `<div class="added">${d.albums.map(a=>`<div class="add-row">
+  return `<div class="added">${d.albums.map(a=> a.gone ? `<div class="add-row" style="opacity:.55">
+      <span class="add-art">💿</span><div class="add-txt"><b>${esc(a.artist || "")}</b>${a.artist ? " · " : ""}${esc(a.album || a.folder.split("/").pop())}
+        <small>no longer in the library</small></div></div>` : `<div class="add-row">
       <a class="add-art" data-link href="/album/${enc(a.folder)}"><img loading="lazy" alt=""
         src="/art/${enc(a.folder)}?v=${IMGV}" onerror="this.replaceWith('💿')"></a>
       <div class="add-txt">${a.artist ? `<a class="add-artist" data-link href="/artist/${encodeURIComponent(a.artist)}">${esc(a.artist)}</a> · ` : ""}<a
@@ -1886,6 +1948,9 @@ async function renderFiles(rel){
   try { d = await api("/api/files?path=" + encodeURIComponent(rel)); }
   catch(err){ return notFound(err.message, "/files", "Files"); }
   if(nav !== NAV) return;
+  if(d.path !== rel.replace(/^\/+|\/+$/g, "")){   // renamed / moved since this link was made
+    history.replaceState(history.state, "", fUrl(d.path)); updateTabs("files");
+  }
   if(FDIR?.path !== d.path) FSEL = new Set();
   FDIR = d;
   const parts = d.path ? d.path.split("/") : [];

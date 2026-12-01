@@ -317,7 +317,32 @@ def my_activity(user: dict = Depends(require_user), limit: int = 200):
         "SELECT a.ts, a.kind, a.message, a.detail, i.name AS ipod FROM activity a "
         "LEFT JOIN ipods i ON i.id = a.ipod_id WHERE a.user_id=? ORDER BY a.ts DESC LIMIT ?",
         (user["id"], limit)).fetchall()
-    return {"activity": [dict(r) | {"detail": json.loads(r["detail"] or "{}")} for r in rows]}
+    out = [dict(r) | {"detail": json.loads(r["detail"] or "{}")} for r in rows]
+    for a in out:
+        for al in a["detail"].get("albums") or []:
+            _current_album(al)
+    return {"activity": out}
+
+
+def _current_album(al: dict) -> None:
+    """An album an old Activity row names, as it is now: renamed / moved folders followed,
+    names re-read from the library; `gone` if it has left the library."""
+    conn = state.conn
+    folder = al["folder"]
+    t = _album_track(folder)
+    if not t:
+        folder = moves.current_path(conn, folder)
+        t = _album_track(folder)
+    if t:
+        al.update(folder=folder, artist=t["artist"], album=t["album"], year=t["year"])
+    else:
+        al["gone"] = True
+
+
+def _album_track(folder: str):
+    return state.conn.execute(
+        "SELECT artist, album, year FROM tracks WHERE substr(rel_path, 1, length(:f) + 1) = :f || '/' "
+        "AND instr(substr(rel_path, length(:f) + 2), '/') = 0 LIMIT 1", {"f": folder}).fetchone()
 
 
 # ── Host API (ipod-sync.sh on the server; shared-token auth) ─────────────────

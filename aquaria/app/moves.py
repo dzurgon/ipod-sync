@@ -17,7 +17,7 @@ import re
 import time
 from pathlib import Path, PurePosixPath
 
-from . import playlists
+from . import config, playlists
 
 # Characters the iPod's FAT32 can't store in a name, plus a trailing dot / space.
 _BAD = re.compile(r'[\\:*?"<>|\x00-\x1f]')
@@ -64,6 +64,26 @@ def _record(conn, src: str, dst: str) -> None:
     conn.execute("INSERT OR REPLACE INTO path_moves(old, new, moved_at) VALUES (?, ?, ?)", (src, dst, time.time()))
 
 
+def _rename_folder_image(folder: Path, old_name: str) -> None:
+    """An artist / genre folder's photo is <Folder>/<Folder name>.<ext>: renaming the folder
+    renames that file too, or the photo would stop being found."""
+    from .indexer import IMAGE_EXTS
+    for p in folder.iterdir():
+        if p.is_file() and p.stem.casefold() == old_name.casefold() and p.suffix.lower() in IMAGE_EXTS:
+            target = p.with_name(folder.name + p.suffix)
+            if not target.exists():
+                os.rename(p, target)
+
+
+def resolve(conn, rel: str) -> str | None:
+    """`rel` if it's in the library, else where it moved to (if it's there), else None."""
+    root = config.MUSIC_ROOT
+    for cand in (rel, current_path(conn, rel)):
+        if cand and (root / cand).exists():
+            return cand
+    return None
+
+
 def move(conn, music_root: Path, src: str, dst: str, tidy: bool = True) -> dict:
     """Move/rename library folder (or single file) `src` to `dst`, both relative to the music
     root. Returns counts for the "N references in M playlists" toast. Raises ValueError.
@@ -86,6 +106,8 @@ def move(conn, music_root: Path, src: str, dst: str, tidy: bool = True) -> dict:
         raise ValueError(f"“{dst}” already exists")
     b.parent.mkdir(parents=True, exist_ok=True)
     os.rename(a, b)
+    if b.is_dir() and a.name != b.name:
+        _rename_folder_image(b, a.name)
     try:                                                  # tidy a now-empty old parent
         if tidy and a.parent != root:
             a.parent.rmdir()

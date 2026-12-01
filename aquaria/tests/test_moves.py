@@ -135,3 +135,44 @@ def test_rename_then_ipod_playlist_with_old_path_then_sync(client, tmp_path, mon
     assert [(p["title"], p["album"]) for p in played] == [("360", "BRAT (Deluxe)")]
     # The original iPod playlist was kept as .imported (not deleted).
     assert (ipod / "Playlists" / "Run.m3u8.imported").is_file()
+
+
+def test_old_paths_keep_working_after_a_rename(client):
+    """Links made before a rename — an Activity row, a remembered tab, the play queue, a
+    Files bookmark — all reach the album at its new place."""
+    from app import state
+    root = lib(client)
+    song = "01 - 360.flac"
+    # An Activity row from a sync that added the album under its old name.
+    state.conn.execute("INSERT INTO activity(user_id, ipod_id, ts, kind, message, detail) "
+                       "SELECT id, NULL, 1, 'sync', 'Synced', ? FROM users WHERE username='jimin'",
+                       ('{"status": "ok", "added_albums": 2, "albums": [{"folder": "%s", "artist": "Charli XCX", '
+                        '"album": "BRAT", "year": 2025, "tracks": 2}, {"folder": "0_POP/Gone/Away (2001)", '
+                        '"artist": "Gone", "album": "Away", "year": 2001, "tracks": 1}]}' % OLD,))
+    state.conn.commit()
+    client.post("/api/library/move", json={"src": OLD, "dst": NEW})
+
+    a, gone = client.get("/api/activity").json()["activity"][0]["detail"]["albums"]
+    assert (a["folder"], a["album"], a.get("gone")) == (NEW, "BRAT (Deluxe)", None)
+    assert gone["gone"] is True
+    assert client.get("/api/album", params={"folder": OLD}).json()["folder"] == NEW
+    assert client.get("/art/" + OLD).status_code == 200                       # the cover, via the old link
+    assert client.get(f"/media/{OLD}/{song}").content.startswith(b"fLaC")     # a queued track still plays
+    assert client.get("/api/files", params={"path": OLD}).json()["path"] == NEW
+    assert client.get("/api/moved", params={"path": OLD + "/" + song}).json() == {"path": f"{NEW}/{song}", "moved": True}
+    assert client.get("/api/moved", params={"path": "0_POP/Nope"}).status_code == 404
+    assert (root / NEW / song).is_file()
+    assert client.get("/download/album", params={"folder": OLD}).status_code == 200     # an old page's buttons
+    pid = client.post("/api/playlists", json={"name": "Late"}).json()["id"]
+    client.post(f"/api/playlists/{pid}/tracks", json={"folder": OLD})
+    assert len(client.get(f"/api/playlists/{pid}").json()["items"]) == 2
+
+
+def test_renaming_an_artist_folder_takes_its_photo_along(client):
+    root = lib(client)
+    (root / "0_POP/Charli XCX/artist.jpg").unlink()
+    (root / "0_POP/Charli XCX/Charli XCX.jpg").write_bytes((root / OLD / "cover.jpg").read_bytes())
+    client.post("/api/library/move", json={"src": "0_POP/Charli XCX", "dst": "0_POP/Charli"})
+    assert (root / "0_POP/Charli/Charli.jpg").is_file() and not (root / "0_POP/Charli/Charli XCX.jpg").exists()
+    arts = {a["rel_dir"]: a["image"] for a in client.get("/api/folder-art").json()["artists"]}
+    assert arts["0_POP/Charli"] == "0_POP/Charli/Charli.jpg"

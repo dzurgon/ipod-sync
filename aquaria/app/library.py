@@ -115,12 +115,23 @@ def view_all_albums(conn) -> list[dict]:
     return sorted(albums, key=lambda x: (x["artist_key"], x["year"] or 0))
 
 
+def album_folder(conn, folder: str) -> str:
+    """`folder` as it is now: itself if it holds tracks, else where it was renamed / moved to."""
+    from .moves import current_path
+    has = lambda f: conn.execute("SELECT 1 FROM tracks WHERE substr(rel_path, 1, length(:f) + 1) = :f || '/' "
+                                 "LIMIT 1", {"f": f}).fetchone()
+    if has(folder):
+        return folder
+    now = current_path(conn, folder)
+    return now if now != folder and has(now) else folder
+
+
 def album_tracks(conn, folder: str) -> list[dict]:
     rows = conn.execute(
         "SELECT rel_path, disc_no, track_no, title, ext, year, album, artist, genre "
-        "FROM tracks WHERE rel_path LIKE ? "
+        "FROM tracks WHERE substr(rel_path, 1, length(:f) + 1) = :f || '/' "
         "ORDER BY disc_no, track_no, title",
-        (folder + "/%",),
+        {"f": folder},
     ).fetchall()
     return [dict(r) for r in rows]
 

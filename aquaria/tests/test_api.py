@@ -326,3 +326,17 @@ def test_favicon(client):
     r = client.get("/favicon.ico")
     assert r.status_code == 200 and r.headers["content-type"] == "image/x-icon" and r.content[:4] == b"\0\0\1\0"
     assert '<link rel="icon" href="/favicon.ico"' in client.get("/").text
+
+
+def test_playlist_about_is_written_by_its_owner(client, other):
+    pid = client.post("/api/playlists", json={"name": "Night drive"}).json()["id"]
+    assert client.get(f"/api/playlists/{pid}").json()["about"] is None
+    r = client.patch(f"/api/playlists/{pid}", json={"about": "  Slow synths for the highway.\n\nBest after 2am.  "}).json()
+    assert r["about"] == "Slow synths for the highway.\n\nBest after 2am." and r["is_public"] is True
+    other.post("/api/auth/register", json={"username": "roomie", "password": "correct horse"})
+    assert other.get(f"/api/playlists/{pid}").json()["about"].startswith("Slow synths")      # others read it
+    assert other.patch(f"/api/playlists/{pid}", json={"about": "mine now"}).status_code in (403, 404)
+    client.patch(f"/api/playlists/{pid}", json={"is_public": False})                          # untouched by this
+    assert client.get(f"/api/playlists/{pid}").json()["about"].startswith("Slow synths")
+    assert len(client.patch(f"/api/playlists/{pid}", json={"about": "x" * 5000}).json()["about"]) == 2000
+    assert client.patch(f"/api/playlists/{pid}", json={"about": "   "}).json()["about"] is None

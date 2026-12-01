@@ -227,7 +227,7 @@ def list_playlists(conn, viewer_id: int | None = None) -> list[dict]:
 def get_playlist(conn, playlist_id: int, viewer_id: int | None = None) -> dict | None:
     """The playlist with its items, or None if it doesn't exist or is private to someone else."""
     pl = conn.execute(
-        "SELECT p.id, p.name, p.updated_at, p.cover, p.user_id, p.is_global, u.username AS owner "
+        "SELECT p.id, p.name, p.updated_at, p.cover, p.about, p.user_id, p.is_global, u.username AS owner "
         "FROM playlists p JOIN users u ON u.id = p.user_id WHERE p.id=?",
         (playlist_id,)).fetchone()
     if not pl or (not pl["is_global"] and pl["user_id"] != viewer_id):
@@ -265,6 +265,16 @@ def create_playlist(conn, playlist_dir: Path, owner_id: int, name: str,
     write_file(conn, cur.lastrowid)
     conn.commit()
     return cur.lastrowid
+
+
+ABOUT_MAX = 2000
+
+
+def set_about(conn, playlist_id: int, text: str) -> None:
+    """The owner's description; blank clears it."""
+    text = (text or "").strip()[:ABOUT_MAX]
+    conn.execute("UPDATE playlists SET about=? WHERE id=?", (text or None, playlist_id))
+    conn.commit()
 
 
 def set_public(conn, playlist_id: int, is_public: bool) -> None:

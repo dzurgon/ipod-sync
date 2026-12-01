@@ -221,6 +221,7 @@ MIGRATIONS = {
     },
     "playlists": {
         "cover": "REAL",                        # cover image mtime; NULL = no cover
+        "about": "TEXT",                        # the owner's own words about the playlist
     },
     "ipods": {
         "sync":        "TEXT NOT NULL DEFAULT '{}'",   # JSON sync profile, see ipods.py
