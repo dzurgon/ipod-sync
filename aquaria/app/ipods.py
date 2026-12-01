@@ -320,7 +320,7 @@ def my_activity(user: dict = Depends(require_user), limit: int = 200):
     out = [dict(r) | {"detail": json.loads(r["detail"] or "{}")} for r in rows]
     for a in out:
         albums = a["detail"].get("albums")
-        if not albums:
+        if not isinstance(albums, list) or not albums:      # (a plan's summary has an album *count*)
             continue
         merged: dict[str, dict] = {}       # discs listed separately before Disc N folding → one album
         for al in albums:

@@ -291,7 +291,8 @@ def test_sync_lists_the_albums_it_added(client):
     assert last()["added_albums"] == 0
     (new.parent / "The Epic (Deluxe) (2015)" / "03 - Leroy.flac").write_bytes(b"fLaC 3")
     client.get(f"/api/host/ipods/{SIG}/plan", headers=H)
-    client.post(f"/api/host/ipods/{SIG}/report", headers=H, json={"status": "error", "message": "rsync failed"})
-    assert "albums" not in last()
+    client.post(f"/api/host/ipods/{SIG}/report", headers=H, json={"status": "error", "message": "rsync failed",
+                                                                  "stats": {"albums": 7, "tracks": 70}})
+    assert last()["albums"] == 7                # the plan's count, not a list — and the feed still loads
     sync()                                    # …so the next good sync still lists it
     assert [(a["album"], a["tracks"]) for a in last()["albums"]] == [("The Epic (Deluxe)", 1)]
