@@ -340,3 +340,9 @@ def test_playlist_about_is_written_by_its_owner(client, other):
     assert client.get(f"/api/playlists/{pid}").json()["about"].startswith("Slow synths")
     assert len(client.patch(f"/api/playlists/{pid}", json={"about": "x" * 5000}).json()["about"]) == 2000
     assert client.patch(f"/api/playlists/{pid}", json={"about": "   "}).json()["about"] is None
+
+
+def test_ipod_tab_icons_are_served(client):
+    for n in ("music", "play", "pause", "blank"):
+        r = client.get(f"/static/ipod-{n}.ico")
+        assert r.status_code == 200 and r.content[:4] == b"\0\0\1\0", n

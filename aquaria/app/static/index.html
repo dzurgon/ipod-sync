@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Aquaria Music Manager</title>
-<link rel="icon" href="/favicon.ico" sizes="16x16">
+<link rel="icon" id="favicon" href="/favicon.ico" sizes="16x16">
 <script>
 // Theme: "day" | "night" | "auto" (follows the OS), remembered per browser. Runs before
 // first paint so the page never flashes the wrong theme.
@@ -845,7 +845,7 @@ function restorePlayer(){
         if(a.paused) a.play().catch(()=>{});
       };
       ["pointerdown", "keydown"].forEach(ev=>document.addEventListener(ev, resume, true));
-      toast("Paused by the refresh — click anywhere or press ▶ to keep listening");
+      toast(autoplayTip(), true);
     });
   }, {once: true});
   $("#player").classList.add("on"); document.body.classList.add("playing");
@@ -854,6 +854,53 @@ function restorePlayer(){
 A.addEventListener("timeupdate", ()=>savePlayer());
 ["play", "pause", "volumechange", "ended"].forEach(ev=>A.addEventListener(ev, ()=>savePlayer(true)));
 window.addEventListener("pagehide", ()=>savePlayer(true));
+
+
+// The browser wouldn't start audio by itself after the reload. Say how to let it, once.
+function autoplayTip(){
+  const ua = navigator.userAgent, host = esc(location.host);
+  let fix = "";
+  if(/firefox/i.test(ua)) fix = `In Firefox: click the icon left of the address → Autoplay → <b>Allow Audio and Video</b>.`;
+  else if(/safari/i.test(ua) && !/chrome|chromium|edg/i.test(ua))
+    fix = `In Safari: Safari menu → Settings for ${host}… → Auto-Play → <b>Allow All Auto-Play</b>.`;
+  else fix = `Chrome and Edge allow it on their own once you've played music on this site a few times.`;
+  let seen = false; try { seen = localStorage.getItem("aquaria.autoplayTip") === "1"; localStorage.setItem("aquaria.autoplayTip", "1"); } catch(_){}
+  return `Paused by the refresh — click anywhere or press ▶ to keep listening.` +
+         (seen ? "" : `<br><small>To carry on by itself after a refresh, let this site autoplay. ${fix}</small>`);
+}
+
+// ── The tab icon is a little iPod showing what's happening ──────────────────
+// playing: the screen alternates ♪ and ▶ · paused: ⏸ · loading / buffering: a blank screen ·
+// nothing playing: ♪ (the site's icon). Icons are fetched once and swapped as data URLs.
+const FAV = {}, FAV_IDLE = "music";
+let FAVSTATE = null, FAVT = null, FAVSHOWN = null;
+["music", "play", "pause", "blank"].forEach(n=>{
+  fetch(`/static/ipod-${n}.ico`).then(r=>r.ok ? r.blob() : null).then(b=>{
+    if(!b) return;
+    const fr = new FileReader(); fr.onload = () => { FAV[n] = fr.result; }; fr.readAsDataURL(b);
+  }).catch(()=>{});
+});
+function showFav(n){
+  if(FAVSHOWN === n) return;
+  FAVSHOWN = n;
+  $("#favicon").setAttribute("href", FAV[n] || `/static/ipod-${n}.ico`);
+}
+function setFav(state){
+  if(state === FAVSTATE) return;
+  FAVSTATE = state; clearInterval(FAVT); FAVT = null;
+  if(state === "playing"){
+    let flip = false; showFav("music");
+    FAVT = setInterval(()=>{ flip = !flip; showFav(flip ? "play" : "music"); }, 1000);
+  } else showFav({idle: FAV_IDLE, paused: "pause", loading: "blank"}[state]);
+}
+function favFromAudio(){
+  const a = $("#audio");
+  if(!current() || a.ended) return setFav("idle");
+  if(a.paused) return setFav("paused");
+  setFav(a.readyState < 3 ? "loading" : "playing");
+}
+["play", "playing", "pause", "waiting", "stalled", "ended", "emptied", "canplay", "canplaythrough", "loadstart", "seeking", "seeked"]
+  .forEach(ev=>A.addEventListener(ev, favFromAudio));
 
 // ── Add-to-playlist popover ─────────────────────────────────────────────────
 function closePop(){ document.querySelectorAll(".pop").forEach(p=>p.remove()); }
