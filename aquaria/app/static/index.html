@@ -358,6 +358,13 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .about-f{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;font-size:12px;color:var(--ink-dim);margin-top:4px}
   .about-f a{color:var(--aqua)}
   .about-own{margin-left:auto}
+  /* Files: the folder you're in, editable in place */
+  .crumb a.here{color:var(--ink);font-weight:600;border-bottom:1px dashed var(--line)}
+  .crumb a.here:hover{color:var(--aqua);text-decoration:none}
+  .crumb a.here:hover::after{content:" ✏️";font-size:11px}
+  .crumb-edit{display:flex;align-items:center;gap:6px;flex-wrap:wrap;cursor:auto}
+  .crumb-edit input{flex:0 1 auto;max-width:100%;font-size:13px;padding:5px 8px}
+  .crumb-edit .btn{padding:4px 9px}
 </style>
 </head>
 <body>
@@ -1986,7 +1993,9 @@ async function renderFiles(rel){
   const parts = d.path ? d.path.split("/") : [];
   const crumbs = [`<a data-link data-drop="" href="/files">📁 FLAC</a>`].concat(parts.map((p,i)=>{
     const r = parts.slice(0,i+1).join("/");
-    return `<a data-link data-drop="${esc(r)}" href="${fUrl(r)}">${esc(p)}</a>`;
+    return i === parts.length - 1                     // the folder you're in: click to rename it
+      ? `<a href="#" class="here" id="fHere" data-drop="${esc(r)}" title="Rename or move this folder">${esc(p)}</a>`
+      : `<a data-link data-drop="${esc(r)}" href="${fUrl(r)}">${esc(p)}</a>`;
   })).join(" / ");
   const row = (e, isDir) => {
     const r = fJoin(d.path, e.name), kind = isDir ? "dir" : e.kind;
@@ -2043,8 +2052,41 @@ function fSelBar(){
   box.querySelector('[data-s="none"]').onclick = ()=>{ FSEL.clear(); fSelBar(); };
 }
 
+// Click the folder you're in (last crumb) to edit its path in place: its name comes up
+// selected, so typing renames it; editing earlier parts moves it. Enter saves, Esc cancels.
+function fEditHere(){
+  const d = FDIR, crumb = document.querySelector(".crumb.path");
+  if(!d?.path || !crumb) return;
+  crumb.innerHTML = `<form class="crumb-edit" id="fHereForm">📁 FLAC /
+      <input class="text" name="p" value="${esc(d.path)}" spellcheck="false" autocomplete="off" aria-label="Folder path">
+      <button class="btn primary" title="Save (Enter)">✓</button><button class="btn" type="button" data-x title="Cancel (Esc)">✕</button>
+      <span class="sub" style="margin:0">Enter saves · Esc cancels · change earlier parts to move it</span></form>`;
+  const f = $("#fHereForm"), inp = f.p, name = d.path.split("/").pop();
+  inp.style.width = `min(100%, ${Math.max(24, d.path.length + 4)}ch)`;
+  inp.focus(); inp.setSelectionRange(d.path.length - name.length, d.path.length);
+  const cancel = () => renderFiles(d.path);
+  f.querySelector("[data-x]").onclick = cancel;
+  inp.addEventListener("keydown", e=>{ if(e.key === "Escape"){ e.preventDefault(); cancel(); } });
+  f.onsubmit = async e=>{
+    e.preventDefault();
+    const dst = inp.value.trim().replace(/^\/+|\/+$/g, "");
+    if(!dst || dst === d.path) return cancel();
+    f.querySelectorAll("button").forEach(b=>b.disabled = true);
+    try {
+      const r = await post("/api/files/move", {moves:[{src: d.path, dst}]});
+      toast(r.message);
+      TREE = null; IMGV = Date.now(); loadStats(); loadPlaylists(); loadArtDirs();
+      go(fUrl(r.moved[0].to), true);
+    } catch(err){
+      toast(err.message);
+      f.querySelectorAll("button").forEach(b=>b.disabled = false); inp.focus();
+    }
+  };
+}
+
 function wireFiles(){
   const d = FDIR, panel = $("#panel");
+  $("#fHere")?.addEventListener("click", e=>{ e.preventDefault(); fEditHere(); });
   $("#fNew").onclick = ()=>fAsk("New folder", "Name", "", "Make", async name=>{
     const r = await post("/api/files/mkdir", {path: fJoin(d.path, name)});
     toast(r.message); renderFiles(d.path);
