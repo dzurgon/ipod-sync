@@ -21,6 +21,7 @@ DAY_MQ.addEventListener("change", () => applyTheme());
     --backdrop: linear-gradient(160deg,#012a36 0%,#034e5c 38%,#0a7c86 72%,#3fd0c9 100%);
     --glass: rgba(255,255,255,.08);
     --glass-strong: rgba(255,255,255,.14);
+    --frost: rgba(2,36,46,.58);  /* frosted card behind reading text */
     --line: rgba(180,255,247,.16);
     --aqua: #6ff2e4;
     --aqua-dim: #7fd8cf;
@@ -42,6 +43,7 @@ DAY_MQ.addEventListener("change", () => applyTheme());
     --backdrop: linear-gradient(160deg,#f2fffd 0%,#d4f5f1 45%,#a9e6e1 80%,#7fd6d0 100%);
     --glass: rgba(255,255,255,.55);
     --glass-strong: rgba(255,255,255,.85);
+    --frost: rgba(255,255,255,.72);
     --line: rgba(3,78,92,.16);
     --aqua: #08707a;
     --aqua-dim: #2d8682;
@@ -342,7 +344,9 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .add-txt small{color:var(--ink-dim);margin-left:4px}
   .row.act .caret{color:var(--ink-dim);font-size:11px}
   /* "About" blurbs */
-  .about{margin:-4px 0 18px;max-width:760px}
+  .about{margin:-4px 0 18px;max-width:760px;padding:14px 16px 12px;border-radius:16px;
+         background:var(--frost);border:1px solid var(--line);box-shadow:0 6px 24px var(--shadow);
+         backdrop-filter:blur(18px) saturate(1.2);-webkit-backdrop-filter:blur(18px) saturate(1.2)}
   .about-h{font-size:12px;letter-spacing:1.2px;text-transform:uppercase;color:var(--aqua-dim);margin-bottom:6px}
   .about-t{font-size:13.5px;line-height:1.55;color:var(--ink)}
   .about-t p{margin:0 0 8px}
@@ -938,16 +942,39 @@ function cropSquare(file){
 
 // ── "About" blurbs (Wikipedia / Last.fm, looked up once and cached on the server) ──
 // Fills #about under an album or artist header; quietly stays empty when nothing's found.
-async function loadAbout(kind, params, nav){
-  const box = $("#about"); if(!box) return;
-  let b;
-  try { b = await api(`/api/blurb?kind=${kind}&` + new URLSearchParams(params)); } catch(_){ return; }
-  if(nav !== NAV || !box.isConnected) return;
-  const owner = ME?.owner;
+// Blurbs barely change, so the browser keeps what it has seen (BLURB_DAYS) and draws it
+// straight away — no blank card while the server answers. Hide / Refresh update it.
+const BLURB_DAYS = 14, BLURBS = new Map();
+const blurbKey = (kind, params) => "aquaria.blurb." + kind + "|" + (params.folder ?? params.name ?? "");
+function blurbCached(k){
+  if(BLURBS.has(k)) return BLURBS.get(k);
+  try {
+    const v = JSON.parse(localStorage.getItem(k) || "null");
+    if(v && Date.now() - v.at < BLURB_DAYS * 864e5){ BLURBS.set(k, v.b); return v.b; }
+  } catch(_){}
+  return null;
+}
+function blurbRemember(k, b){
+  BLURBS.set(k, b);
+  try { localStorage.setItem(k, JSON.stringify({at: Date.now(), b})); } catch(_){}
+}
+
+function loadAbout(kind, params, nav){
+  const k = blurbKey(kind, params), have = blurbCached(k);
+  if(have) return drawAbout(kind, params, have, nav);
+  api(`/api/blurb?kind=${kind}&` + new URLSearchParams(params)).then(b=>{
+    if(!b.unavailable) blurbRemember(k, b);          // a source hiccup isn't worth keeping
+    if(nav === NAV) drawAbout(kind, params, b, nav);
+  }).catch(()=>{});
+}
+
+function drawAbout(kind, params, b, nav){
+  const box = $("#about"); if(!box || !box.isConnected) return;
+  const owner = ME?.owner, k = blurbKey(kind, params);
   if(!b.text){
     box.hidden = !(owner && b.hidden);
-    if(owner && b.hidden) box.innerHTML = `<div class="sub" style="margin:0">About text hidden ·
-      <a href="#" data-ab="refresh">look it up again</a></div>`;
+    box.innerHTML = owner && b.hidden ? `<div class="sub" style="margin:0">About text hidden ·
+      <a href="#" data-ab="refresh">look it up again</a></div>` : "";
   } else {
     const paras = b.text.split(/\n+/).map(p=>`<p>${esc(p)}</p>`).join("");
     box.hidden = false;
@@ -964,11 +991,13 @@ async function loadAbout(kind, params, nav){
     more.onclick = e=>{ e.preventDefault(); const open = t.classList.toggle("clamp"); more.textContent = open ? "More" : "Less"; };
   }
   box.querySelector('[data-ab="hide"]')?.addEventListener("click", async e=>{
-    e.preventDefault(); await post("/api/blurb/hide", {kind: b.kind, key: b.key}); toast("Hidden"); loadAbout(kind, params, nav); });
+    e.preventDefault(); await post("/api/blurb/hide", {kind: b.kind, key: b.key});
+    const h = {...b, text: null, hidden: true}; blurbRemember(k, h); toast("Hidden"); drawAbout(kind, params, h, nav); });
   box.querySelector('[data-ab="refresh"]')?.addEventListener("click", async e=>{
     e.preventDefault(); e.target.textContent = "Looking…";
-    await api(`/api/blurb?kind=${kind}&refresh=1&` + new URLSearchParams(params)).catch(()=>{});
-    loadAbout(kind, params, nav); });
+    const r = await api(`/api/blurb?kind=${kind}&refresh=1&` + new URLSearchParams(params)).catch(()=>null);
+    if(r && !r.unavailable) blurbRemember(k, r);
+    if(nav === NAV) drawAbout(kind, params, r || b, nav); });
 }
 
 // ── Library ─────────────────────────────────────────────────────────────────
