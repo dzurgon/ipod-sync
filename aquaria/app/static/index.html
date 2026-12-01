@@ -614,13 +614,13 @@ function enqueue(tracks, nextUp){
   const idx = tracks.map((_, k)=>start + k);
   if(nextUp) ORDER.splice(POS + 1, 0, ...idx); else ORDER.push(...idx);
   toast(`${nextUp ? "Playing next" : "Added to queue"}: ${tracks.length === 1 ? tracks[0].title : tracks.length + " songs"}`);
-  renderQueue();
+  renderQueue(); savePlayer(true);
 }
 function dropFromQueue(pos){
   if(pos === POS) return;
   ORDER.splice(pos, 1);
   if(pos < POS) POS--;
-  renderQueue();
+  renderQueue(); savePlayer(true);
 }
 
 function playAt(pos, convert=false){
@@ -633,7 +633,7 @@ function playAt(pos, convert=false){
   $("#player").classList.add("on"); document.body.classList.add("playing");
   document.querySelectorAll(".row.playing").forEach(r=>r.classList.remove("playing"));
   document.querySelectorAll(`.row[data-rel="${CSS.escape(t.rel_path)}"]`).forEach(r=>r.classList.add("playing"));
-  renderNow();
+  renderNow(); savePlayer(true);
 }
 function next(auto=false){
   if(auto && REPEAT === "one") return playAt(POS);
@@ -656,13 +656,14 @@ function setShuffle(on){
   try { localStorage.setItem("aquaria.shuffle", on ? "1" : "0"); } catch(e){}
   ["#pShuf", "#npShuf"].forEach(id=>$(id).setAttribute("aria-pressed", String(on)));
   if(QUEUE.length && POS >= 0) setOrder(ORDER[POS]);   // keep the current track playing
-  renderQueue();
+  renderQueue(); savePlayer(true);
 }
 function cycleRepeat(){
   REPEAT = {off: "all", all: "one", one: "off"}[REPEAT];
   const b = $("#npRepeat");
   b.textContent = REPEAT === "one" ? "🔂" : "🔁";
   b.title = `Repeat: ${REPEAT}`; b.setAttribute("aria-pressed", String(REPEAT !== "off"));
+  savePlayer(true);
 }
 
 // ── Mini player + Now Playing view ──────────────────────────────────────────
@@ -790,6 +791,60 @@ if("mediaSession" in navigator){
   ms.setActionHandler("play", togglePlay); ms.setActionHandler("pause", togglePlay);
   ms.setActionHandler("nexttrack", ()=>next()); ms.setActionHandler("previoustrack", prev);
 }
+
+
+// ── Playback survives a refresh ─────────────────────────────────────────────
+// The queue, the song, where you were in it, shuffle / repeat / volume and the scrobble's
+// progress are kept for this browser tab (sessionStorage outlives a reload). On load the
+// player comes back at the same spot and carries on; if the browser won't start audio on
+// its own after a reload, it waits paused, and your first click or key press resumes it.
+const PSTATE = "aquaria.player";
+let RESTORING = false, PSAVED = 0;
+function savePlayer(force=false){
+  if(RESTORING || (!force && Date.now() - PSAVED < 2000)) return;
+  PSAVED = Date.now();
+  const a = $("#audio"), t = current();
+  try {
+    if(!t){ sessionStorage.removeItem(PSTATE); return; }
+    sessionStorage.setItem(PSTATE, JSON.stringify({
+      queue: QUEUE.slice(0, 3000).map(q=>({rel_path:q.rel_path, title:q.title, artist:q.artist, album:q.album})),
+      order: ORDER.filter(k=>k < 3000), pos: POS, time: a.currentTime || 0, playing: !a.paused,
+      converted: a.src.includes("/stream/"), repeat: REPEAT, volume: a.volume,
+      play: PLAY && {started: PLAY.started, heard: PLAY.heard, done: PLAY.done}}));
+  } catch(_){}
+}
+function restorePlayer(){
+  let st; try { st = JSON.parse(sessionStorage.getItem(PSTATE) || "null"); } catch(_){}
+  if(!st?.queue?.length || !st.queue[st.order?.[st.pos]]) return;
+  RESTORING = true;                                           // no saving until we're back in place
+  QUEUE = st.queue; ORDER = st.order; POS = st.pos;
+  REPEAT = {off: "one", all: "off", one: "all"}[st.repeat || "off"]; cycleRepeat();   // lands on st.repeat
+  const a = $("#audio"), t = current();
+  if(typeof st.volume === "number"){ a.volume = st.volume; $("#npVol").value = st.volume; }
+  PLAY = st.play ? {t, last: null, ...st.play} : null;     // same play: not scrobbled twice
+  a.src = srcFor(t, st.converted);
+  a.preload = "auto";
+  a.addEventListener("error", ()=>{ RESTORING = false; }, {once: true});
+  a.addEventListener("loadedmetadata", ()=>{
+    if(st.time && isFinite(a.duration)) a.currentTime = Math.min(st.time, Math.max(0, a.duration - 1));
+    RESTORING = false;
+    if(!st.playing) return renderTime();
+    a.play().catch(()=>{                                     // autoplay blocked after a reload
+      const resume = e=>{
+        ["pointerdown", "keydown"].forEach(ev=>document.removeEventListener(ev, resume, true));
+        if(e.target.closest?.("#player, #np")) return;       // they're using the controls themselves
+        if(a.paused) a.play().catch(()=>{});
+      };
+      ["pointerdown", "keydown"].forEach(ev=>document.addEventListener(ev, resume, true));
+      toast("Paused by the refresh — click anywhere or press ▶ to keep listening");
+    });
+  }, {once: true});
+  $("#player").classList.add("on"); document.body.classList.add("playing");
+  renderNow(); renderTime();
+}
+A.addEventListener("timeupdate", ()=>savePlayer());
+["play", "pause", "volumechange", "ended"].forEach(ev=>A.addEventListener(ev, ()=>savePlayer(true)));
+window.addEventListener("pagehide", ()=>savePlayer(true));
 
 // ── Add-to-playlist popover ─────────────────────────────────────────────────
 function closePop(){ document.querySelectorAll(".pop").forEach(p=>p.remove()); }
@@ -1137,7 +1192,9 @@ function renderFolder(body){
   }
   if(!node){ PATH = []; node = TREE; }
   const crumbs = [`<a data-link href="/library">FLAC</a>`].concat(PATH.map((p,i)=>
-    `<a data-link href="/library/${enc(PATH.slice(0,i+1).join("/"))}">${esc(i===0?genreLabel(p):p)}</a>`)).join(" / ");
+    i === PATH.length - 1 && ME?.owner                // the folder you're in: click to rename it
+      ? `<a href="#" class="here" id="libHere" title="Rename or move this folder">${esc(i===0?genreLabel(p):p)}</a>`
+      : `<a data-link href="/library/${enc(PATH.slice(0,i+1).join("/"))}">${esc(i===0?genreLabel(p):p)}</a>`)).join(" / ");
   const depth = PATH.length;
   const folders = Object.keys(node.kids).sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:"base"}));
   const albums = [...node.albums].sort((a,b)=>(a.artist_key+a.year).localeCompare(b.artist_key+b.year));
@@ -1160,8 +1217,17 @@ function renderFolder(body){
     <div class="grid">${folders.map(folderTile).join("")}${albums.map(a=>albumTile(a,
       depth>=2 ? (a.year||"") : `${a.artist}${a.year?' · '+a.year:''}`)).join("")}</div>`;
   if(here || gHere) wireArtistHeader([here || gHere], ()=>renderFolder(body));
-  if(ME?.owner && depth) $("#renameDir").onclick = e=>{ e.stopPropagation();
-    renameFolder(PATH.join("/"), to=>go("/library/" + enc(to), true)); };
+  if(ME?.owner && depth){
+    const edit = e=>{ e.preventDefault(); e.stopPropagation();
+      const here = PATH.join("/");
+      editCrumb(body.querySelector(".crumb.path"), here, async dst=>{
+        const r = await post("/api/library/move", {src: here, dst});
+        toast(r.message); afterMove(); go("/library/" + enc(r.to), true);
+      }, () => renderFolder(body));
+    };
+    $("#renameDir").onclick = edit;
+    $("#libHere").onclick = edit;
+  }
   if(depth===0) wireFetchBar();
   if(here) loadAbout("artist", {name: here.artist}, NAV);
   setTitle(PATH.length ? (depth===1 ? genreLabel(PATH[0]) : PATH[depth-1]) : "Library");
@@ -2052,36 +2118,37 @@ function fSelBar(){
   box.querySelector('[data-s="none"]').onclick = ()=>{ FSEL.clear(); fSelBar(); };
 }
 
-// Click the folder you're in (last crumb) to edit its path in place: its name comes up
-// selected, so typing renames it; editing earlier parts moves it. Enter saves, Esc cancels.
-function fEditHere(){
-  const d = FDIR, crumb = document.querySelector(".crumb.path");
-  if(!d?.path || !crumb) return;
-  crumb.innerHTML = `<form class="crumb-edit" id="fHereForm">📁 FLAC /
-      <input class="text" name="p" value="${esc(d.path)}" spellcheck="false" autocomplete="off" aria-label="Folder path">
+// Click the folder you're in (last crumb) to edit its path in place — in Files and Library:
+// its name comes up selected, so typing renames it; editing earlier parts moves it.
+// Enter saves, Esc cancels. save(dst) does the move and returns the new path.
+function editCrumb(crumb, path, save, onCancel){
+  crumb.innerHTML = `<form class="crumb-edit">📁 FLAC /
+      <input class="text" name="p" value="${esc(path)}" spellcheck="false" autocomplete="off" aria-label="Folder path">
       <button class="btn primary" title="Save (Enter)">✓</button><button class="btn" type="button" data-x title="Cancel (Esc)">✕</button>
       <span class="sub" style="margin:0">Enter saves · Esc cancels · change earlier parts to move it</span></form>`;
-  const f = $("#fHereForm"), inp = f.p, name = d.path.split("/").pop();
-  inp.style.width = `min(100%, ${Math.max(24, d.path.length + 4)}ch)`;
-  inp.focus(); inp.setSelectionRange(d.path.length - name.length, d.path.length);
-  const cancel = () => renderFiles(d.path);
-  f.querySelector("[data-x]").onclick = cancel;
-  inp.addEventListener("keydown", e=>{ if(e.key === "Escape"){ e.preventDefault(); cancel(); } });
+  const f = crumb.querySelector("form"), inp = f.p, name = path.split("/").pop();
+  inp.style.width = `min(100%, ${Math.max(24, path.length + 4)}ch)`;
+  inp.focus(); inp.setSelectionRange(path.length - name.length, path.length);
+  f.querySelector("[data-x]").onclick = onCancel;
+  inp.addEventListener("keydown", e=>{ if(e.key === "Escape"){ e.preventDefault(); onCancel(); } });
   f.onsubmit = async e=>{
     e.preventDefault();
     const dst = inp.value.trim().replace(/^\/+|\/+$/g, "");
-    if(!dst || dst === d.path) return cancel();
+    if(!dst || dst === path) return onCancel();
     f.querySelectorAll("button").forEach(b=>b.disabled = true);
-    try {
-      const r = await post("/api/files/move", {moves:[{src: d.path, dst}]});
-      toast(r.message);
-      TREE = null; IMGV = Date.now(); loadStats(); loadPlaylists(); loadArtDirs();
-      go(fUrl(r.moved[0].to), true);
-    } catch(err){
-      toast(err.message);
-      f.querySelectorAll("button").forEach(b=>b.disabled = false); inp.focus();
-    }
+    try { await save(dst); }
+    catch(err){ toast(err.message); f.querySelectorAll("button").forEach(b=>b.disabled = false); inp.focus(); }
   };
+}
+const afterMove = () => { TREE = null; IMGV = Date.now(); loadStats(); loadPlaylists(); loadArtDirs(); };
+
+function fEditHere(){
+  const d = FDIR, crumb = document.querySelector(".crumb.path");
+  if(!d?.path || !crumb) return;
+  editCrumb(crumb, d.path, async dst=>{
+    const r = await post("/api/files/move", {moves:[{src: d.path, dst}]});
+    toast(r.message); afterMove(); go(fUrl(r.moved[0].to), true);
+  }, () => renderFiles(d.path));
 }
 
 function wireFiles(){
@@ -2402,6 +2469,7 @@ function wireSearch(){
 
 (async ()=>{
   await loadMe();
+  restorePlayer();
   loadUsers(); loadPlaylists();
   const s = await loadStats();
   LIBV = s.version;
