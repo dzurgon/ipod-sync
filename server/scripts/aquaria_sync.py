@@ -177,7 +177,7 @@ def cmd_seen(a) -> int:
     if not r.get("linked"):
         return 10
     print(f"{r['name']} (owner: {r['owner']})")
-    return 0
+    return 11 if r.get("dry_run") else 0          # 11: look, report, change nothing
 
 
 def cmd_pull(a) -> int:
@@ -227,9 +227,14 @@ def cmd_relocate(a) -> int:
     and recopy them. rsync keeps mtimes, so a moved file has the same size and mtime (to
     FAT's 2 s) at its new path. Only unambiguous matches move; nothing is overwritten."""
     stage, dest = Path(a.stage), Path(a.dest)
+    dry = getattr(a, "dry_run", False)
     if not dest.is_dir():
         return 0
-    want, have = _tree(stage, follow=True), _tree(dest, follow=False)
+    want = _tree(stage, follow=True)
+    recased = _fix_case(stage, dest, dry)
+    have = _tree(dest, follow=False)
+    if dry and recased:                      # pretend the case fixes happened
+        have = {recased.get(k, k): v for k, v in have.items()}
     have_ci = {k.casefold() for k in have}                     # FAT ignores case
     missing = [k for k in sorted(want) if k.casefold() not in have_ci]
     spare: dict[int, list[str]] = {}
@@ -247,6 +252,10 @@ def cmd_relocate(a) -> int:
         src, dst = dest / cands[0], dest / k
         if dst.exists():
             continue
+        if dry:
+            spare[size].remove(cands[0]); moved += 1
+            MOVES.append((cands[0], k))
+            continue
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
             src.rename(dst)
@@ -261,8 +270,119 @@ def cmd_relocate(a) -> int:
                 Path(d).rmdir()
             except OSError:
                 pass
-    if moved:
+    if moved and not dry:
         print(f"  Moved {moved} file(s) on the iPod to match renames on the server (no recopy).")
+    return 0
+
+
+MOVES: list[tuple[str, str]] = []           # dry run: the renames relocate would make
+
+
+def _fix_case(stage: Path, dest: Path, dry: bool) -> dict[str, str]:
+    """Folders / files whose name changed only in capitalisation. FAT treats them as the same
+    name, so rsync --delete would remove the old one and copy it all again; rename it in
+    place instead (through a temporary name, as FAT needs). Returns {old path: new path}."""
+    out: dict[str, str] = {}
+
+    def walk(s: Path, d: Path, rel: str):
+        try:
+            wanted = {c.name.casefold(): c.name for c in s.iterdir()}
+            here = [c for c in d.iterdir()]
+        except OSError:
+            return
+        for c in here:
+            want = wanted.get(c.name.casefold())
+            if want is None:
+                continue
+            if want != c.name:
+                old_rel, new_rel = f"{rel}{c.name}", f"{rel}{want}"
+                if dry:
+                    MOVES.append((old_rel, new_rel))
+                else:
+                    tmp = c.with_name(c.name + ".aquaria-case")
+                    try:
+                        c.rename(tmp); tmp.rename(d / want)
+                    except OSError as e:
+                        print(f"  couldn't fix the case of {old_rel}: {e}", file=sys.stderr)
+                        continue
+                if c.is_dir():
+                    for sub, _, files in os.walk(c if dry else d / want):
+                        for f in files:
+                            p = (Path(sub) / f).relative_to(c if dry else d / want).as_posix()
+                            out[f"{old_rel}/{p}"] = f"{new_rel}/{p}"
+                else:
+                    out[old_rel] = new_rel
+            nd = d / (c.name if dry else want)
+            if (s / want).is_dir() and nd.is_dir():
+                walk(s / want, nd, f"{rel}{want}/")
+    walk(stage, dest, "")
+    if out and not dry:
+        print(f"  Fixed the capitalisation of {len(out)} file(s) on the iPod (renamed, not recopied).")
+    return out
+
+
+def cmd_preview(a) -> int:
+    """Dry run: what a sync would do to the iPod — renames, copies, replacements (files that
+    differ: changed on the server, or incomplete on the iPod) and deletions — per album.
+    Nothing on the iPod is changed."""
+    stage, dest = Path(a.stage), Path(a.dest)
+    a.dry_run = True
+    MOVES.clear()
+    cmd_relocate(a)
+    want = _tree(stage, follow=True)
+    have = _tree(dest, follow=False) if dest.is_dir() else {}
+    moved_from = {o for o, _ in MOVES}
+    for o, n in MOVES:                        # apply the simulated renames
+        if o in have:
+            have[n] = have.pop(o)
+    have_ci = {k.casefold(): k for k in have}
+    new, replace, short = [], [], []
+    for k, (size, mtime) in want.items():
+        h = have_ci.get(k.casefold())
+        if h is None:
+            new.append((k, size))
+        elif have[h][0] != size or abs(have[h][1] - mtime) > 2:
+            replace.append((k, size))
+            if have[h][0] < size and k.lower().endswith(AUDIO_EXTS):
+                short.append((k, have[h][0], size))
+    want_ci = {k.casefold() for k in want}
+    delete = [(k, v[0]) for k, v in have.items() if k.casefold() not in want_ci]
+    # A deleted file that's a shorter copy of a file being copied (same name): it was incomplete.
+    want_by_name: dict[str, list[int]] = {}
+    for k, (size, _) in want.items():
+        want_by_name.setdefault(k.rsplit("/", 1)[-1].casefold(), []).append(size)
+    for k, size in delete:
+        if k.lower().endswith(AUDIO_EXTS) and any(size < w for w in want_by_name.get(k.rsplit("/", 1)[-1].casefold(), [])):
+            short.append((k, size, max(want_by_name[k.rsplit("/", 1)[-1].casefold()])))
+
+    def by_album(items):
+        g: dict[str, list] = {}
+        for k, size in items:
+            g.setdefault(k.rsplit("/", 1)[0] if "/" in k else ".", []).append(size)
+        return g
+
+    def show(title, items, verb):
+        g = by_album(items)
+        print(f"\n{title}: {len(items)} file(s), {sum(s for _, s in items) / 1e9:.2f} GB in {len(g)} folder(s)")
+        for alb, sizes in sorted(g.items()):
+            print(f"   {verb} {len(sizes):4d} files {sum(sizes) / 1e6:9.1f} MB  {alb}")
+
+    rn: dict[tuple[str, str], int] = {}
+    folder = lambda k: k.rsplit("/", 1)[0] if "/" in k else "."
+    for o, n in MOVES:
+        rn[(folder(o), folder(n))] = rn.get((folder(o), folder(n)), 0) + 1
+    print(f"\nRenamed on the iPod (moved, not copied): {len(MOVES)} file(s)")
+    for (o, n), c in sorted(rn.items()):
+        print(f"   {c:4d}  {o}  ->  {n}")
+    show("Copied (new on the iPod)", new, "+")
+    show("Replaced (differ from the server)", replace, "~")
+    show("Deleted from the iPod", delete, "-")
+    if short:
+        print(f"\nIncomplete on the iPod (shorter than the server's file): {len(short)}")
+        for k, h, s in short[:50]:
+            print(f"   {h / 1e6:8.1f} of {s / 1e6:8.1f} MB  {k}")
+    print(f"\nSUMMARY renamed={len(MOVES)} copied={len(new)} replaced={len(replace)} deleted={len(delete)} "
+          f"incomplete={len(short)} copy_gb={sum(s for _, s in new + replace) / 1e9:.2f}")
     return 0
 
 
@@ -296,8 +416,98 @@ def _safe_name(name: str) -> str:
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
 
+AUDIO_EXTS = (".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".aif", ".aiff", ".alac", ".wma")
+AIFF_EXTS = (".aif", ".aiff")
+# Converted copies of little-endian AIFF, by source path + size + mtime (kept between syncs).
+AIFF_CACHE = Path(os.environ.get("IPOD_AIFF_CACHE", Path.home() / ".cache" / "aquaria-ipod" / "aiff"))
+# The converted file differs from the original, so it must not look like the copy already on
+# the iPod (same size): its mtime is the original's plus this, so rsync replaces old copies.
+AIFF_MTIME_SHIFT = 10
+
+
+def _sowt(path: Path) -> tuple[int, int, int, int] | None:
+    """Little-endian AIFF-C ("sowt", what macOS / iTunes write) — Rockbox can't decode it.
+    Returns (offset of the compression type, data start, data length, bytes per sample)."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64 * 1024)
+    except OSError:
+        return None
+    if head[:4] != b"FORM" or head[8:12] != b"AIFC":
+        return None
+    i, ctype, bits, data = 12, None, None, None
+    while i + 8 <= len(head):
+        cid, n = head[i:i + 4], int.from_bytes(head[i + 4:i + 8], "big")
+        if cid == b"COMM" and n >= 22:
+            bits = int.from_bytes(head[i + 14:i + 16], "big")
+            ctype = i + 8 + 18
+        elif cid == b"SSND":
+            off = int.from_bytes(head[i + 8:i + 12], "big")
+            data = (i + 16 + off, n - 8 - off)
+            break
+        i += 8 + n + (n & 1)
+    if ctype is None or data is None or head[ctype:ctype + 4] != b"sowt" or bits not in (16, 24, 32):
+        return None
+    return ctype, data[0], data[1], bits // 8
+
+
+def _swap(buf: bytes, width: int) -> bytes:
+    import array
+    if width == 2:
+        a = array.array("h"); a.frombytes(buf); a.byteswap(); return a.tobytes()
+    if width == 4:
+        a = array.array("i"); a.frombytes(buf); a.byteswap(); return a.tobytes()
+    b = bytearray(buf)                                   # 24-bit: reverse each 3-byte sample
+    b[0::3], b[2::3] = buf[2::3], buf[0::3]
+    return bytes(b)
+
+
+def big_endian_aiff(src: Path) -> Path | None:
+    """A copy of a "sowt" AIFF-C with big-endian samples (compression "NONE"), which Rockbox
+    plays. Same length, same tags and chunks; cached. None if src isn't one."""
+    info = _sowt(src)
+    if not info:
+        return None
+    ctype, start, length, width = info
+    st = src.stat()
+    key = f"{src}\0{st.st_size}\0{st.st_mtime_ns}".encode()
+    import hashlib
+    out = AIFF_CACHE / (hashlib.sha1(key).hexdigest() + ".aiff")
+    if out.is_file():
+        return out
+    AIFF_CACHE.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(f".{os.getpid()}.tmp")
+    chunk = 4 * 1024 * 1024 // (width * 2) * (width * 2)
+    with open(src, "rb") as f, open(tmp, "wb") as w:
+        head = bytearray(f.read(start))
+        head[ctype:ctype + 4] = b"NONE"
+        w.write(head)
+        left = length - length % width
+        while left > 0:
+            buf = f.read(min(chunk, left))
+            if not buf:
+                break
+            w.write(_swap(buf[:len(buf) - len(buf) % width], width))
+            left -= len(buf)
+        shutil.copyfileobj(f, w)                          # whatever follows (ID3, …) as is
+    shift = AIFF_MTIME_SHIFT * 10**9
+    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns + shift))
+    tmp.replace(out)
+    return out
+
+
 def _has_images(folder: Path) -> bool:
     return any(f.lower().endswith(IMAGE_EXTS) for _, _, files in os.walk(folder) for f in files)
+
+
+def _needs_files(folder: Path) -> bool:
+    """Rebuild this folder file by file (artwork to shrink, AIFF to convert)?"""
+    for d, _, files in os.walk(folder):
+        for f in files:
+            low = f.lower()
+            if low.endswith(IMAGE_EXTS) or (low.endswith(AIFF_EXTS) and _sowt(Path(d) / f)):
+                return True
+    return False
 
 
 def _place(src: Path, target: Path, root: Path, sig: str) -> None:
@@ -305,7 +515,7 @@ def _place(src: Path, target: Path, root: Path, sig: str) -> None:
     baseline JPEG Aquaria makes for iPods (written as <name>.jpg; the library's original
     is untouched). Folders holding artwork are rebuilt file by file to make room for it."""
     if src.is_dir():
-        if not _has_images(src):
+        if not _needs_files(src):
             target.symlink_to(src)
             return
         target.mkdir()
@@ -325,8 +535,14 @@ def _place(src: Path, target: Path, root: Path, sig: str) -> None:
             out.write_bytes(art)
             st = src.stat()
             os.utime(out, ns=(st.st_atime_ns, st.st_mtime_ns))   # same file next sync → no recopy
+    elif src.suffix.lower() in AIFF_EXTS and (conv := big_endian_aiff(src)):
+        target.symlink_to(conv)                    # Rockbox can't play little-endian AIFF
+        AIFF_USED.add(conv.name)
     else:
         target.symlink_to(src)
+
+
+AIFF_USED: set[str] = set()
 
 
 def cmd_stage(a) -> int:
@@ -363,6 +579,11 @@ def cmd_stage(a) -> int:
         cover = p.get("cover") and fetch(f"{sig_path(a.sig)}/playlists/{p['id']}/cover")
         if cover:                                  # Rockbox opens it in its image viewer
             (plsdir / (Path(fname).stem + ".jpg")).write_bytes(cover)
+    if AIFF_USED:                                  # drop conversions no longer needed
+        print(f"  {len(AIFF_USED)} little-endian AIFF file(s) staged as big-endian AIFF for Rockbox")
+        for f in AIFF_CACHE.glob("*.aiff"):
+            if f.name not in AIFF_USED:
+                f.unlink(missing_ok=True)
     (out / "pushed.json").write_text(json.dumps(names))
     (out / "plan.json").write_text(json.dumps(plan["summary"]))
 
@@ -473,6 +694,8 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("identify"); p.add_argument("--mount", required=True); p.add_argument("--devname", default="")
     p = sub.add_parser("relocate"); p.add_argument("--stage", required=True); p.add_argument("--dest", required=True)
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("preview"); p.add_argument("--stage", required=True); p.add_argument("--dest", required=True)
     p = sub.add_parser("plays"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
     p = sub.add_parser("seen"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
     p = sub.add_parser("pull"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
@@ -480,12 +703,13 @@ def main() -> int:
     p.add_argument("--music-root", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("prune"); p.add_argument("--mount", required=True); p.add_argument("--pushed", required=True)
     p = sub.add_parser("report"); p.add_argument("--sig", required=True)
-    p.add_argument("--status", required=True, choices=["syncing", "ok", "warning", "error", "unmounting", "safe", "removed"])
+    p.add_argument("--status", required=True, choices=["syncing", "ok", "warning", "error", "unmounting", "safe", "removed", "dryrun"])
     p.add_argument("--message", default=""); p.add_argument("--stats", default="")
     a = ap.parse_args()
     try:
         return {"identify": cmd_identify, "seen": cmd_seen, "pull": cmd_pull, "stage": cmd_stage,
-                "prune": cmd_prune, "relocate": cmd_relocate, "plays": cmd_plays, "report": cmd_report}[a.cmd](a)
+                "prune": cmd_prune, "relocate": cmd_relocate, "preview": cmd_preview, "plays": cmd_plays,
+                "report": cmd_report}[a.cmd](a)
     except Unreachable as e:
         print(f"Aquaria error: {e}", file=sys.stderr)
         return 20

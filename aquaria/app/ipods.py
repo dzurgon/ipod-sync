@@ -402,7 +402,7 @@ class PulledPlaylist(BaseModel):
 class Report(BaseModel):
     # ok | warning | error = a sync's result. syncing → unmounting → safe = live state only;
     # removed = unplugged (no longer live).
-    status: Literal["syncing", "ok", "warning", "error", "unmounting", "safe", "removed"]
+    status: Literal["syncing", "ok", "warning", "error", "unmounting", "safe", "removed", "dryrun"]
     message: str = ""
     stats: dict = {}
 
@@ -424,7 +424,8 @@ def host_seen(sig: str, body: Seen):
     if not ip:
         return {"linked": False}
     owner = state.conn.execute("SELECT username FROM users WHERE id=?", (ip["user_id"],)).fetchone()
-    return {"linked": True, "name": ip["name"], "owner": owner["username"]}
+    dry = state.conn.execute("SELECT dry_run FROM ipods WHERE id=?", (ip["id"],)).fetchone()["dry_run"]
+    return {"linked": True, "name": ip["name"], "owner": owner["username"], "dry_run": bool(dry)}
 
 
 @router.post("/api/host/ipods/{sig}/playlists", dependencies=[Depends(require_host)])
@@ -690,6 +691,8 @@ def host_report(sig: str, body: Report):
             _activity(ip["user_id"], ip["id"], "sync", f"Sync of {ip['name']} started")
         elif ip and body.status in ("unmounting", "safe", "removed"):
             pass                                  # live state only; the result is already in
+        elif ip and body.status == "dryrun":      # a look, not a sync: nothing on the iPod changed
+            _activity(ip["user_id"], ip["id"], "sync", body.message, {"status": "dryrun"})
         elif ip:
             state.conn.execute("UPDATE ipods SET last_sync=?, last_status=? WHERE id=?",
                                (now, f"{body.status}: {body.message}"[:300], ip["id"]))

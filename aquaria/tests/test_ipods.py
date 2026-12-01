@@ -145,7 +145,7 @@ def test_same_ipod_under_another_serial_is_not_a_new_device(client):
     link(client, rockbox, "JiminPod")
 
     r = client.post(f"/api/host/ipods/{apple}/seen", headers=H, json=meta(apple)).json()
-    assert r == {"linked": True, "name": "JiminPod", "owner": "jimin"}
+    assert r == {"linked": True, "name": "JiminPod", "owner": "jimin", "dry_run": False}
     assert client.get(f"/api/host/ipods/{apple}/plan", headers=H).status_code == 200
     mine = client.get("/api/ipods").json()
     assert mine["unclaimed"] == [] and [i["name"] for i in mine["ipods"]] == ["JiminPod"]
@@ -296,3 +296,16 @@ def test_sync_lists_the_albums_it_added(client):
     assert last()["albums"] == 7                # the plan's count, not a list — and the feed still loads
     sync()                                    # …so the next good sync still lists it
     assert [(a["album"], a["tracks"]) for a in last()["albums"]] == [("The Epic (Deluxe)", 1)]
+
+
+def test_dry_run_flag_reaches_the_host_and_its_report_changes_nothing(client):
+    from app import state
+    seen(client); ip = link(client)
+    state.conn.execute("UPDATE ipods SET dry_run=1 WHERE id=?", (ip["id"],)); state.conn.commit()
+    assert seen(client)["dry_run"] is True
+    r = client.post(f"/api/host/ipods/{SIG}/report", headers=H,
+                    json={"status": "dryrun", "message": "Dry run: renamed=129 copied=180 — nothing changed"})
+    assert r.status_code == 200
+    a = client.get("/api/activity").json()["activity"][0]
+    assert a["message"].startswith("Dry run:") and a["detail"] == {"status": "dryrun"}
+    assert client.get("/api/ipods").json()["ipods"][0]["last_sync"] is None          # not a sync

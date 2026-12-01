@@ -122,6 +122,8 @@ if [[ -n "${AQUARIA_HOST_TOKEN:-}" && -f "$AQUARIA_SYNC" ]]; then
     0)  MODE="aquaria"
         log "Linked in Aquaria: $WHO — syncing its saved plan."
         python3 "$AQUARIA_SYNC" report --sig "$IPOD_SIG" --status syncing || true ;;
+    11) MODE="aquaria"; DRY_RUN=1
+        log "Linked in Aquaria: $WHO — DRY RUN: reporting what a sync would do, changing nothing." ;;
     10) log "This iPod isn't linked to an Aquaria account yet."
         log "Open the web UI → My iPod → \"Link to my account\", then reconnect it."
         emit_event sync warning "Unlinked iPod connected — link it in Aquaria (My iPod) to sync" "$IPOD_SIG"
@@ -169,13 +171,24 @@ rsync_soft_fail() {
 
 if [[ "$MODE" == "aquaria" ]]; then
   # 3a. Playlists made on the iPod itself → the owner's account (before the plan is built)
-  python3 "$AQUARIA_SYNC" pull --mount "$IPOD_MOUNT" --sig "$IPOD_SIG" 2>&1 | tee -a "$LOGFILE"
+  [[ -z "${DRY_RUN:-}" ]] && python3 "$AQUARIA_SYNC" pull --mount "$IPOD_MOUNT" --sig "$IPOD_SIG" 2>&1 | tee -a "$LOGFILE"
 
   # 3b. Stage the plan as a symlink tree laid out exactly as the iPod should look
   STAGE="$(mktemp -d /tmp/ipod-sync-stage.XXXXXX)"
   python3 "$AQUARIA_SYNC" stage --mount "$IPOD_MOUNT" --sig "$IPOD_SIG" \
     --music-root "$MUSIC_DIR" --out "$STAGE" 2>&1 | tee -a "$LOGFILE"
 
+  if [[ -n "${DRY_RUN:-}" ]]; then
+    # Dry run (Aquaria: "dry_run" on this iPod): what would be renamed, copied, replaced and
+    # deleted, per album — nothing on the iPod is touched. Then stop.
+    section "DRY RUN — what a sync would do (nothing changed)"
+    python3 "$AQUARIA_SYNC" preview --stage "$STAGE/music" --dest "$IPOD_MUSIC_DIR" 2>&1 | tee -a "$LOGFILE"
+    SUMMARY="$(grep '^SUMMARY' "$LOGFILE" | tail -n1 | sed 's/^SUMMARY //' || true)"
+    python3 "$AQUARIA_SYNC" report --sig "$IPOD_SIG" --status dryrun \
+      --message "Dry run: ${SUMMARY:-see $(basename "$LOGFILE")} — nothing changed" || true
+    log "Dry run finished — nothing on the iPod was changed."
+    exit 0
+  fi
   log "Source:      $STAGE/music (-> $MUSIC_DIR)"
   log "Destination: $IPOD_MUSIC_DIR"
   # Albums renamed or reorganised on the server: rename them on the iPod first, so rsync

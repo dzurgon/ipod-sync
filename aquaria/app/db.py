@@ -225,6 +225,7 @@ MIGRATIONS = {
     },
     "ipods": {
         "sync":        "TEXT NOT NULL DEFAULT '{}'",   # JSON sync profile, see ipods.py
+        "dry_run":     "INTEGER NOT NULL DEFAULT 0",   # next connection: report what a sync would do, change nothing
         "last_sync":   "REAL",
         "last_status": "TEXT",
     },
