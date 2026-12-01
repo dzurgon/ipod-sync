@@ -333,15 +333,15 @@ def _current_album(al: dict) -> None:
     if not t:
         folder = moves.current_path(conn, folder)
         t = _album_track(folder)
-    if t:
-        al.update(folder=folder, artist=t["artist"], album=t["album"], year=t["year"])
+    if t:                                  # rows from before Disc N folding named a disc folder
+        al.update(folder=album_folder_of(t["rel_path"]), artist=t["artist"], album=t["album"], year=t["year"])
     else:
         al["gone"] = True
 
 
 def _album_track(folder: str):
     return state.conn.execute(
-        "SELECT artist, album, year FROM tracks WHERE substr(rel_path, 1, length(:f) + 1) = :f || '/' "
+        "SELECT rel_path, artist, album, year FROM tracks WHERE substr(rel_path, 1, length(:f) + 1) = :f || '/' "
         "LIMIT 1", {"f": folder}).fetchone()
 
 
