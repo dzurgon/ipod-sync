@@ -358,6 +358,15 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .about-f{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;font-size:12px;color:var(--ink-dim);margin-top:4px}
   .about-f a{color:var(--aqua)}
   .about-own{margin-left:auto}
+  /* Three levels: a closed pill → the first lines → (More) the whole text */
+  .about .about-h{cursor:pointer;user-select:none;display:flex;align-items:center;gap:6px}
+  .about .about-h::after{content:"▾";font-size:10px;opacity:.7;transition:transform .15s}
+  .about.collapsed{display:inline-flex;padding:7px 15px;border-radius:999px;max-width:100%;margin-bottom:16px;box-shadow:none}
+  .about.collapsed .about-h{margin:0}
+  .about.collapsed .about-h::after{transform:rotate(-90deg)}
+  .about.collapsed .about-t,.about.collapsed .about-f{display:none}
+  .about.collapsed:hover{background:var(--glass-strong)}
+  .about .about-h:focus-visible{outline:2px solid var(--aqua);outline-offset:3px;border-radius:6px}
   /* Files: the folder you're in, editable in place */
   .crumb a.here{color:var(--ink);font-weight:600;border-bottom:1px dashed var(--line)}
   .crumb a.here:hover{color:var(--aqua);text-decoration:none}
@@ -1032,6 +1041,27 @@ function cropSquare(file, {round = false, title = "Crop cover"} = {}){
 
 // ── "About" blurbs (Wikipedia / Last.fm, looked up once and cached on the server) ──
 // Fills #about under an album or artist header; quietly stays empty when nothing's found.
+// About cards start as a closed pill ("ABOUT THIS ALBUM ▸"); a click opens the first lines,
+// More shows the rest, and clicking the heading again closes it.
+function aboutCollapsible(card, open=false){
+  if(!card) return;
+  const h = card.querySelector(".about-h"); if(!h) return;
+  card.classList.toggle("collapsed", !open);
+  h.setAttribute("role", "button"); h.tabIndex = 0; h.setAttribute("aria-expanded", String(open));
+  const toggle = e=>{
+    if(e) e.preventDefault();
+    const closed = card.classList.toggle("collapsed");
+    h.setAttribute("aria-expanded", String(!closed));
+    if(closed){                                    // closing resets to the short view
+      const t = card.querySelector(".about-t"), more = card.querySelector('[data-ab="more"]');
+      if(t && !t.classList.contains("clamp")){ t.classList.add("clamp"); if(more) more.textContent = "More"; }
+    }
+  };
+  h.onclick = toggle;
+  h.onkeydown = e=>{ if(e.key === "Enter" || e.key === " ") toggle(e); };
+  card.addEventListener("click", e=>{ if(card.classList.contains("collapsed") && e.target === card) toggle(e); });
+}
+
 // Blurbs barely change, so the browser keeps what it has seen (BLURB_DAYS) and draws it
 // straight away — no blank card while the server answers. Hide / Refresh update it.
 const BLURB_DAYS = 14, BLURBS = new Map();
@@ -1080,7 +1110,10 @@ function drawAbout(kind, params, b, nav){
                          t.classList.toggle("cut", t.classList.contains("clamp") && !more.hidden); };
     new ResizeObserver(fits).observe(t);
     more.onclick = e=>{ e.preventDefault(); const open = t.classList.toggle("clamp"); t.classList.toggle("cut", open); more.textContent = open ? "More" : "Less"; };
+    aboutCollapsible(box, box.dataset.open === "1");
+    box.querySelector(".about-h").addEventListener("click", ()=>{ box.dataset.open = box.classList.contains("collapsed") ? "" : "1"; });
   }
+  if(!b.text) box.classList.remove("collapsed");
   box.querySelector('[data-ab="hide"]')?.addEventListener("click", async e=>{
     e.preventDefault(); await post("/api/blurb/hide", {kind: b.kind, key: b.key});
     const h = {...b, text: null, hidden: true}; blurbRemember(k, h); toast("Hidden"); drawAbout(kind, params, h, nav); });
@@ -1455,7 +1488,7 @@ async function renderPlaylists(){
 
 // A playlist's About: written by its owner (nothing is looked up), read by everyone who can
 // see the playlist. Owners get "Write an About" / "Edit"; blank clears it.
-function drawPlAbout(pl, editing=false){
+function drawPlAbout(pl, editing=false, open=false){
   const box = $("#plAbout"); if(!box) return;
   const mine = pl.is_mine;
   if(editing){
@@ -1474,7 +1507,7 @@ function drawPlAbout(pl, editing=false){
       e.preventDefault(); f.querySelector(".primary").disabled = true;
       try {
         const r = await post(`/api/playlists/${pl.id}`, {about: f.about.value}, "PATCH");
-        pl.about = r.about; toast(r.about ? "About saved" : "About removed"); drawPlAbout(pl);
+        pl.about = r.about; toast(r.about ? "About saved" : "About removed"); drawPlAbout(pl, false, true);
       } catch(err){ toast(err.message); f.querySelector(".primary").disabled = false; }
     };
     return;
@@ -1492,8 +1525,10 @@ function drawPlAbout(pl, editing=false){
     new ResizeObserver(()=>{ more.hidden = t.classList.contains("clamp") && t.scrollHeight <= t.clientHeight + 2;
                              t.classList.toggle("cut", t.classList.contains("clamp") && !more.hidden); }).observe(t);
     more.onclick = e=>{ e.preventDefault(); const open = t.classList.toggle("clamp"); t.classList.toggle("cut", open); more.textContent = open ? "More" : "Less"; };
+    aboutCollapsible(box.querySelector(".about"), open);
   }
   box.querySelector('[data-ab="edit"]')?.addEventListener("click", e=>{ e.preventDefault(); drawPlAbout(pl, true); });
+  if(editing) box.querySelector(".about")?.classList.remove("collapsed");
 }
 
 async function renderPlaylist(pid){
