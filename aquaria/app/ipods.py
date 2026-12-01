@@ -319,8 +319,18 @@ def my_activity(user: dict = Depends(require_user), limit: int = 200):
         (user["id"], limit)).fetchall()
     out = [dict(r) | {"detail": json.loads(r["detail"] or "{}")} for r in rows]
     for a in out:
-        for al in a["detail"].get("albums") or []:
+        albums = a["detail"].get("albums")
+        if not albums:
+            continue
+        merged: dict[str, dict] = {}       # discs listed separately before Disc N folding → one album
+        for al in albums:
             _current_album(al)
+            if al["folder"] in merged and not al.get("gone"):
+                merged[al["folder"]]["tracks"] += al.get("tracks", 0)
+            else:
+                merged.setdefault(al["folder"], al)
+        a["detail"]["albums"] = list(merged.values())
+        a["detail"]["added_albums"] = max(0, a["detail"].get("added_albums", 0) - (len(albums) - len(merged)))
     return {"activity": out}
 
 
