@@ -325,7 +325,7 @@ def test_sideways_phone_photo_is_stored_upright(client):
 def test_favicon(client):
     r = client.get("/favicon.ico")
     assert r.status_code == 200 and r.headers["content-type"] == "image/x-icon" and r.content[:4] == b"\0\0\1\0"
-    assert '<link rel="icon" href="/favicon.ico"' in client.get("/").text
+    assert '<link rel="icon" id="favicon" href="/favicon.ico"' in client.get("/").text
 
 
 def test_playlist_about_is_written_by_its_owner(client, other):

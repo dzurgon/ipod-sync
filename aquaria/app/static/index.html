@@ -214,8 +214,18 @@ DAY_MQ.addEventListener("change", () => applyTheme());
           border-top:1px solid var(--line);backdrop-filter:blur(14px);padding:8px 14px 10px;
           display:none;align-items:center;gap:12px}
   .player.on{display:flex}
-  .player .bar-prog{position:absolute;left:0;right:0;top:-1px;height:3px;background:var(--line)}
-  .player .bar-prog i{display:block;height:100%;width:0;background:var(--aqua)}
+  .player .bar-prog{position:absolute;left:0;right:0;top:-1px;height:3px;background:var(--line);cursor:pointer;
+                    touch-action:none;transition:height .12s,top .12s}
+  /* a taller invisible strip to grab, so the 3px bar is easy to hit */
+  .player .bar-prog::before{content:"";position:absolute;left:0;right:0;top:-9px;bottom:-6px}
+  .player .bar-prog i{display:block;height:100%;width:0;background:var(--aqua);position:relative;pointer-events:none}
+  .player .bar-prog i::after{content:"";position:absolute;right:-6px;top:50%;width:12px;height:12px;margin-top:-6px;border-radius:50%;
+                             background:var(--aqua);box-shadow:0 0 0 3px rgba(0,0,0,.18);opacity:0;transition:opacity .12s}
+  .player .bar-prog:hover,.player .bar-prog.drag,.player .bar-prog:focus-visible{height:6px;top:-3px}
+  .player .bar-prog:hover i::after,.player .bar-prog.drag i::after,.player .bar-prog:focus-visible i::after{opacity:1}
+  .player .bar-prog:focus-visible{outline:none}
+  .player .bar-prog .tip{position:absolute;bottom:12px;transform:translateX(-50%);font-size:11px;padding:2px 6px;border-radius:6px;
+                         background:var(--surface);border:1px solid var(--line);color:var(--ink);pointer-events:none;white-space:nowrap}
   .player .np-open{display:flex;align-items:center;gap:10px;min-width:0;flex:1;cursor:pointer;
                    background:none;border:0;color:inherit;font:inherit;text-align:left;padding:0}
   .player .np-open img,.player .np-open .ph{width:44px;height:44px;border-radius:8px;object-fit:cover;flex-shrink:0;
@@ -400,7 +410,7 @@ DAY_MQ.addEventListener("change", () => applyTheme());
 </div>
 
 <div class="player" id="player">
-  <div class="bar-prog"><i id="pProg"></i></div>
+  <div class="bar-prog" id="pSeek" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="pProg"></i></div>
   <button class="np-open" id="npOpen" title="Now Playing"><span class="ph" id="pArt">💿</span>
     <span class="txt"><b id="pTitle"></b><small id="pWho"></small></span></button>
   <span class="time" id="pTime"></span>
@@ -707,7 +717,8 @@ function renderPlayState(){
 }
 function renderTime(){
   const a = $("#audio"), d = a.duration, c = a.currentTime;
-  $("#pProg").style.width = isFinite(d) && d ? `${100 * c / d}%` : "0";
+  if(!MINISEEK) $("#pProg").style.width = isFinite(d) && d ? `${100 * c / d}%` : "0";
+  $("#pSeek").setAttribute("aria-valuenow", isFinite(d) && d ? Math.round(100 * c / d) : 0);
   $("#pTime").textContent = `${clock(c)} / ${clock(d)}`;
   $("#npCur").textContent = clock(c); $("#npDur").textContent = clock(d);
   if(!SEEKING) $("#npSeek").value = isFinite(d) && d ? Math.round(1000 * c / d) : 0;
@@ -729,7 +740,7 @@ function renderQueue(){
 function openNP(){ if(!current()) return; $("#np").classList.add("on"); document.body.style.overflow = "hidden"; renderNow(); }
 function closeNP(){ $("#np").classList.remove("on"); document.body.style.overflow = ""; }
 
-let SEEKING = false;
+let SEEKING = false, MINISEEK = false;
 
 // Last.fm for web plays: "now playing" when a track starts, then a scrobble once it has
 // been heard for half its length or 4 minutes (Last.fm's rule). Only time actually played
@@ -784,6 +795,35 @@ $("#npSeek").addEventListener("input", ()=>{ SEEKING = true; const d = A.duratio
 $("#npSeek").addEventListener("change", ()=>{ const d = A.duration;
   if(isFinite(d)) A.currentTime = d * $("#npSeek").value / 1000; SEEKING = false; });
 $("#npVol").oninput = e=>{ A.volume = +e.target.value; };
+// Scrub on the mini player's progress bar: press / drag anywhere along it (a time tip follows
+// the pointer), release to jump; ← / → skip 5 s when it has focus.
+(()=>{
+  const bar = $("#pSeek");
+  const frac = e => { const r = bar.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
+  let tip = null;
+  const show = f => {
+    const d = A.duration; if(!isFinite(d) || !d) return;
+    $("#pProg").style.width = `${f * 100}%`;
+    tip = tip || bar.appendChild(Object.assign(document.createElement("span"), {className: "tip"}));
+    tip.style.left = `${f * 100}%`; tip.textContent = `${clock(f * d)} / ${clock(d)}`;
+  };
+  const end = () => { MINISEEK = false; bar.classList.remove("drag"); tip?.remove(); tip = null; };
+  bar.addEventListener("pointerdown", e=>{
+    if(!current() || !isFinite(A.duration)) return;
+    e.preventDefault(); try { bar.setPointerCapture(e.pointerId); } catch(_){}
+    MINISEEK = true; bar.classList.add("drag"); show(frac(e));
+  });
+  bar.addEventListener("pointermove", e=>{ if(MINISEEK) show(frac(e)); });
+  bar.addEventListener("pointerup", e=>{ if(!MINISEEK) return; const f = frac(e); end();
+    if(isFinite(A.duration)) A.currentTime = f * A.duration; renderTime(); });
+  bar.addEventListener("pointercancel", ()=>{ end(); renderTime(); });
+  bar.addEventListener("keydown", e=>{
+    if(!current() || !isFinite(A.duration)) return;
+    if(e.key === "ArrowRight" || e.key === "ArrowLeft"){
+      e.preventDefault(); A.currentTime = Math.min(A.duration, Math.max(0, A.currentTime + (e.key === "ArrowRight" ? 5 : -5)));
+    }
+  });
+})();
 $("#npQueue").onclick = e=>{
   const d = e.target.closest("[data-qdrop]"); if(d){ e.stopPropagation(); return dropFromQueue(+d.dataset.qdrop); }
   const r = e.target.closest("[data-qpos]"); if(r && +r.dataset.qpos !== POS) playAt(+r.dataset.qpos);
