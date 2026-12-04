@@ -195,9 +195,15 @@ if [[ "$MODE" == "aquaria" ]]; then
   # doesn't delete and recopy them (or trip IPOD_MAX_DELETE on a big reshuffle).
   python3 "$AQUARIA_SYNC" relocate --stage "$STAGE/music" --dest "$IPOD_MUSIC_DIR" 2>&1 | tee -a "$LOGFILE"
   # --copy-links: send what the symlinks point at (whole album folders / artwork files)
+  # Rockbox's bookmarks (<folder>.bmark) live beside the music: never deleted. When BookLog couldn't be asked,
+  # the iPod's 0_AUDIOBOOKS stays as it is.
+  KEEP_AUDIOBOOKS=()
+  [[ -f "$STAGE/keep-audiobooks" ]] && KEEP_AUDIOBOOKS=(--filter='P /0_AUDIOBOOKS/***')
   rsync \
     --recursive \
     --copy-links \
+    --filter='P *.bmark' \
+    "${KEEP_AUDIOBOOKS[@]}" \
     --times \
     --modify-window=2 \
     --delete \

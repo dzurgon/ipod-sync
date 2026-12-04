@@ -17,6 +17,7 @@ Each linked iPod stores a sync profile (ipods.sync JSON + ipods.layout):
     own_playlists  bool                 — push all of the owner's playlists (incl. new ones)
     playlists      [id, …]              — extra playlists to push (e.g. others' public ones)
     scrobble       bool                 — submit .scrobbler.log to the owner's Last.fm
+    audiobooks     "off" | "reading" | "chosen" | "all" — from BookLog into FLAC/0_AUDIOBOOKS (booklog.py)
     layout         "genre" | "flat"     — 0_GENRE/Artist/Album or Artist/Album on the iPod
 
 The plan is expressed in *album roots* (the Artist/Album folder, or "Artist - Album"),
@@ -36,7 +37,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import config, folder_art, indexer, moves, playlists, plays, state, tags
+from . import booklog, config, folder_art, indexer, moves, playlists, plays, state, tags
 from .indexer import IMAGE_EXTS
 from .accounts import require_user
 from .parser import album_folder_of, parse_genre
@@ -46,7 +47,7 @@ router = APIRouter()
 IPOD_MUSIC_DIR = "FLAC"
 _ROCKBOX_VOLUME = re.compile(r"^/<[A-Za-z]+\d*>(?=/)")          # music folder at the iPod root (matches ipod-sync.sh)
 DEFAULT_SYNC = {"music": "all", "genres": [], "own_playlists": True, "playlists": [],
-                "scrobble": True}
+                "scrobble": True, "audiobooks": "off"}
 
 
 def _profile(row) -> dict:
@@ -109,8 +110,12 @@ def pushed_playlist_ids(ipod: dict, owner_id: int) -> list[int]:
     return ids
 
 
-def build_plan(ipod: dict, owner_id: int) -> dict:
+def build_plan(ipod: dict, owner_id: int, books: dict | None = None) -> dict:
+    """books: BookLog's answer for this iPod's audiobooks (fetched before taking the write lock); None =
+    fetch it here (cached for a minute)."""
     layout, sync = ipod["layout"], ipod["sync"]
+    if books is None:
+        books = booklog.audiobooks(sync.get("audiobooks", "off"))
     pids = pushed_playlist_ids(ipod, owner_id)
     pl_data = [playlists.get_playlist(state.conn, pid, owner_id) for pid in pids]
     pl_data = [p for p in pl_data if p]
@@ -172,8 +177,12 @@ def build_plan(ipod: dict, owner_id: int) -> dict:
         "scrobble": {"enabled": scrobble_on,
                      "lastfm_user": owner["lastfm_user"] if scrobble_on else None,
                      "session_key": owner["lastfm_session"] if scrobble_on else None},
+        "audiobooks": {"ok": books["ok"], "folder": booklog.FOLDER, "mode": books["mode"],
+                       "items": [{"src": i["src"], "dst": i["dst"]} for i in books["items"]],
+                       "error": books.get("error")},
         "summary": {"albums": len(kept), "tracks": n_tracks, "bytes": size,
-                    "playlists": len(out_pls)},
+                    "playlists": len(out_pls), "audiobooks": len(books["books"]),
+                    "audiobook_bytes": books["bytes"], "audiobooks_error": books.get("error")},
         "_included": included,                  # for host_plan's "albums added" bookkeeping
     }
 
@@ -191,6 +200,7 @@ class SyncProfile(BaseModel):
     own_playlists: bool | None = None
     playlists: list[int] | None = None
     scrobble: bool | None = None
+    audiobooks: str | None = None
 
 
 class UpdateIpod(BaseModel):
@@ -223,7 +233,7 @@ def my_ipods(user: dict = Depends(require_user)):
         "ORDER BY last_seen DESC", (month,))]
     unclaimed = [u for u in unclaimed if not _twin(u["signature"], u["metadata"])]
     genres = [dict(r) for r in state.conn.execute("SELECT rel_dir, genre FROM genre_folders ORDER BY rel_dir")]
-    return {"ipods": mine, "unclaimed": unclaimed, "genres": genres}
+    return {"ipods": mine, "unclaimed": unclaimed, "genres": genres, "booklog": booklog.configured()}
 
 
 # Sighting states that mean "plugged into the server right now". After a sync the iPod is
@@ -292,6 +302,8 @@ def update_ipod(ipod_id: int, body: UpdateIpod, user: dict = Depends(require_use
                          if v is not None}
     if sync["music"] not in ("all", "selected"):
         raise HTTPException(400, "music must be 'all' or 'selected'")
+    if sync.get("audiobooks", "off") not in booklog.MODES:
+        raise HTTPException(400, "audiobooks must be one of " + ", ".join(booklog.MODES))
     with state.write_lock:
         state.conn.execute("UPDATE ipods SET name=?, layout=?, sync=? WHERE id=?",
                            (name, layout, json.dumps(sync), ipod_id))
@@ -466,11 +478,23 @@ def host_plan(sig: str):
         raise HTTPException(404, "iPod not linked")
     # Rescan first: the plan is built from the index, and anything added to the library
     # since the last scan would be left off the iPod — or deleted from it.
+    books = booklog.audiobooks(ip["sync"].get("audiobooks", "off"), fresh=True)    # outside the lock: network
     with state.write_lock:
         indexer.scan(state.conn, config.MUSIC_ROOT)
-        plan = build_plan(ip, ip["user_id"])
+        plan = build_plan(ip, ip["user_id"], books)
         _remember_plan(ip, plan.pop("_included"))
+        _remember_audiobooks(ip, books)
     return plan
+
+
+def _remember_audiobooks(ip, books) -> None:
+    """The audiobooks' tags, so .scrobbler.log lines of them are never sent to Last.fm."""
+    if not books["ok"]:
+        return
+    tags_ = sorted({(b["tags"]["artist"].casefold(), b["tags"]["album"].casefold()) for b in books["books"]
+                    if b.get("tags") and b["tags"].get("album")})
+    state.conn.execute("UPDATE ipods SET audiobook_tags=? WHERE id=?", (json.dumps(tags_), ip["id"]))
+    state.conn.commit()
 
 
 def _remember_plan(ip, included) -> None:
@@ -544,6 +568,7 @@ class Plays(BaseModel):
     history: list[str] = []   # playback.log lines already scrobbled: recorded, not scrobbled again
     history_collected_at: float | None = None   # when the host last appended to that history (UTC)
     tz: str = "UTC"           # the iPod clock's zone (Rockbox logs local time without one)
+    bookmarks: list[dict] = []  # Rockbox bookmarks in 0_AUDIOBOOKS: {path, elapsed_ms, clock (iPod local epoch)}
 
 
 def _track_for_ipod_path(path: str):
@@ -599,17 +624,26 @@ def host_plays(sig: str, body: Plays):
     counts = {"skipped": 0, "unknown": 0}
 
     # Resolve every line to (utc start, listened s, length s, metadata, scrobble it?).
-    entries = []
+    # Audiobooks (FLAC/0_AUDIOBOOKS, from BookLog) are reading, not music: they go back to BookLog, never to
+    # Last.fm or the Listening habit.
+    entries, book_lines = [], []
+    row = state.conn.execute("SELECT audiobook_tags FROM ipods WHERE id=?", (ip["id"],)).fetchone()
+    book_tags = {tuple(x) for x in json.loads((row and row["audiobook_tags"]) or "[]")}
     for line, fresh in [(l, True) for l in body.lines] + [(l, False) for l in body.history]:
         p = _parse_playback(line)
         if not p:
             continue
         local, listened, length, path = p
+        if booklog.is_audiobook_path(path):
+            book_lines.append((local, listened, fresh, path))
+            continue
         entries.append((local, listened, length, fresh, path, None))
     for line in body.scrobbler:
         p = _parse_scrobbler(line)
         if p:
             local, listened, length, artist, album, title, num = p
+            if (artist.casefold(), album.casefold()) in book_tags:
+                continue
             entries.append((local, listened, length, True, None,
                             {"artist": artist, "track": title, "album": album, "trackNumber": num}))
 
@@ -649,6 +683,7 @@ def host_plays(sig: str, body: Plays):
     owner = state.conn.execute("SELECT lastfm_user, lastfm_session FROM users WHERE id=?",
                                (ip["user_id"],)).fetchone()
     out = {"recorded": recorded, "sent": len(to_scrobble), "clock_skew": skew, "history_skew": hskew, **counts}
+    out |= _audiobook_listening(book_lines, body.bookmarks, tz, skew, hskew)
     if not ip["sync"]["scrobble"] or not owner["lastfm_session"]:
         return out | {"scrobbled": 0, "off": True}
     accepted = 0
@@ -667,6 +702,36 @@ def host_plays(sig: str, body: Plays):
                       f"to last.fm/user/{owner['lastfm_user']}")
             state.conn.commit()
     return out | {"scrobbled": accepted}
+
+
+def _local_iso(clock: int, tz, shift: int) -> str:
+    """An iPod clock reading (its wall time as if UTC), corrected, as local ISO time in its zone."""
+    from datetime import datetime, timezone
+    utc = plays.local_clock_to_utc(clock, tz) - shift
+    return datetime.fromtimestamp(utc, timezone.utc).astimezone(tz).replace(tzinfo=None).isoformat(timespec="seconds")
+
+
+def _audiobook_listening(lines, bookmarks, tz, skew: int, hskew: int) -> dict:
+    """Audiobook plays and bookmarks → BookLog (which works out time listened and where you got to).
+    History lines are re-sent each sync; BookLog ignores the ones it has, so a failure here heals itself."""
+    plays_ = [{"end": _local_iso(local, tz, skew if fresh else hskew), "elapsed": elapsed, "path": path}
+              for local, elapsed, fresh, path in lines if local > 1_000_000_000]
+    marks = []
+    for b in bookmarks:
+        try:
+            clock, ms = int(b.get("clock") or 0), int(b.get("elapsed_ms") or 0)
+        except (TypeError, ValueError):
+            continue
+        if clock > 1_000_000_000 and booklog.is_audiobook_path(str(b.get("path") or "")):
+            marks.append({"path": str(b["path"]), "elapsed": ms / 1000, "at": _local_iso(clock, tz, skew)})
+    if not plays_ and not marks:
+        return {}
+    if not booklog.configured():
+        return {"audiobooks_error": "BookLog isn't connected: audiobook plays stay in the iPod's history"}
+    try:
+        return {"audiobooks": booklog.send_listening(plays_, marks)}
+    except booklog.BookLogError as e:
+        return {"audiobooks_error": f"{e} (sent again next sync)"}
 
 
 def _nucos_wake() -> None:

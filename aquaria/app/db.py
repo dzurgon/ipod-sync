@@ -228,6 +228,7 @@ MIGRATIONS = {
         "dry_run":     "INTEGER NOT NULL DEFAULT 0",   # next connection: report what a sync would do, change nothing
         "last_sync":   "REAL",
         "last_status": "TEXT",
+        "audiobook_tags": "TEXT NOT NULL DEFAULT '[]'",  # [[artist, album]] of the BookLog audiobooks it carries
     },
 }
 

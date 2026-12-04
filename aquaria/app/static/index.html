@@ -1915,6 +1915,9 @@ async function renderIpods(){
       </form>
     </div>`).join("");
   const others = PLAYLISTS.filter(p=>!p.is_mine);
+  const ipodSum = sum => `Will receive <b>${sum.albums}</b> albums · ${sum.tracks} tracks · ${gb(sum.bytes)} · ${sum.playlists} playlists`
+    + (sum.audiobooks ? ` · <b>${sum.audiobooks}</b> audiobook${sum.audiobooks===1?'':'s'} (${gb(sum.audiobook_bytes)})` : "")
+    + (sum.audiobooks_error ? ` · <span class="sub">audiobooks: ${esc(sum.audiobooks_error)}</span>` : "");
   const card = ip => {
     const s = ip.sync, sum = ip.summary;
     const pick = (list, own) => list.map(p=>`<label><input type="checkbox" name="pl" value="${p.id}" ${s.playlists.includes(p.id)?'checked':''} ${own && s.own_playlists ? 'disabled checked' : ''}>
@@ -1925,7 +1928,7 @@ async function renderIpods(){
           <div class="sub" style="margin:0">${meta(ip.metadata) || "Unknown model"}</div></div>
         <div style="text-align:right" data-status>${ipodStatus(ip)}</div>
       </div>
-      <div class="sub" style="margin:10px 0 0" data-sum>Will receive <b>${sum.albums}</b> albums · ${sum.tracks} tracks · ${gb(sum.bytes)} · ${sum.playlists} playlists</div>
+      <div class="sub" style="margin:10px 0 0" data-sum>${ipodSum(sum)}</div>
       <form class="settings">
         <div><b>Name</b><input class="text" name="name" value="${esc(ip.name)}" style="max-width:300px"></div>
         <div><b>Folder layout on the iPod</b><div class="opts">
@@ -1941,6 +1944,11 @@ async function renderIpods(){
         <div><b>Scrobbling</b><div class="opts">
           <span class="check"><input type="checkbox" name="scrobble" id="scrobble-${ip.id}" aria-label="Scrobble this iPod's plays" ${s.scrobble?'checked':''} ${ME.lastfm_user?'':'disabled'}>
           ${ME.lastfm_user ? `Scrobble plays to ${lfmLink(ME.lastfm_user)}` : `Connect Last.fm on <a data-link href="/user/${encodeURIComponent(ME.username)}">your profile</a> to scrobble`}</span></div></div>
+        <div><b>Audiobooks</b> <span class="sub" style="margin:0">from BookLog, into <code>0_AUDIOBOOKS</code></span><div class="opts">
+          ${[["off","Off"],["reading","Books I'm reading, plus ones switched on in BookLog"],["chosen","Only ones switched on in BookLog"],["all","Every audiobook in the library"]]
+            .map(([v,l])=>`<label><input type="radio" name="audiobooks" value="${v}" ${(s.audiobooks||'off')===v?'checked':''} ${data.booklog||v==='off'?'':'disabled'}> ${l}</label>`).join("")}</div>
+          ${data.booklog ? `<div class="sub" style="margin:4px 0 0">What you play there goes back into BookLog's reading log (never to Last.fm).</div>`
+                         : `<div class="sub" style="margin:4px 0 0">BookLog isn't connected (BOOKLOG_URL in Aquaria's .env).</div>`}</div>
         <div class="bar" style="display:flex;gap:8px"><button class="btn primary">Save</button>
           <button class="btn danger" type="button" data-unlink>Unlink</button></div>
       </form>
@@ -1972,10 +1980,11 @@ async function renderIpods(){
       const checked = n => [...f.querySelectorAll(`[name=${n}]:checked`)];
       const body = {name: f.name.value, layout: f.layout.value, sync: {
         music: f.music.value, genres: checked("genre").map(x=>x.value), own_playlists: f.own.checked,
-        playlists: checked("pl").filter(x=>!x.disabled).map(x=>+x.value), scrobble: f.scrobble.checked}};
+        playlists: checked("pl").filter(x=>!x.disabled).map(x=>+x.value), scrobble: f.scrobble.checked,
+        audiobooks: f.audiobooks.value || "off"}};
       try {
         const r = await api(`/api/ipods/${id}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
-        c.querySelector("[data-sum]").innerHTML = `Will receive <b>${r.summary.albums}</b> albums · ${r.summary.tracks} tracks · ${gb(r.summary.bytes)} · ${r.summary.playlists} playlists`;
+        c.querySelector("[data-sum]").innerHTML = ipodSum(r.summary);
         toast("Saved — applies next time it connects");
       } catch(err){ toast(err.message); }
     };

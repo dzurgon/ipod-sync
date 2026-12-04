@@ -26,10 +26,14 @@ environment (ipod-sync.sh sources /etc/ipod-sync/aquaria.env). Subcommands:
                    DIR/playlists  the .m3u files this iPod should hold
                    DIR/pushed.json  names we pushed (copied to the iPod after a good push)
                    DIR/scrobble.env  Last.fm user + session for the owner (mode 600), if on
+                   DIR/music/0_AUDIOBOOKS/<Author>/<Title>/  BookLog's audiobooks for this iPod, from
+                                  BOOKS_DIR (default /mnt/data/media/books); DIR/keep-audiobooks when
+                                  BookLog couldn't be asked (the sync then leaves the iPod's copy alone)
   plays     --mount M --sig S         send Rockbox's .rockbox/playback.log to Aquaria, which
                                       scrobbles it to the owner's Last.fm; sent lines move to
                                       .rockbox/playback_scrobbled.log (IPOD_TIMEZONE = the
-                                      iPod clock's zone, e.g. America/Chicago)
+                                      iPod clock's zone, e.g. America/Chicago). Rockbox bookmarks
+                                      in FLAC/0_AUDIOBOOKS go along (BookLog: where you got to)
   report    --sig S --status syncing|ok|warning|error|unmounting|safe|removed [--message TEXT] [--stats JSON]
                                       ok/warning/error are results; syncing/unmounting/safe/removed
                                       only update the live state shown on the My iPod page
@@ -53,6 +57,8 @@ from pathlib import Path
 URL = os.environ.get("AQUARIA_URL", "http://127.0.0.1:8337").rstrip("/")
 TOKEN = os.environ.get("AQUARIA_HOST_TOKEN", "")
 STATE_DIR = ".aquaria"            # on the iPod: id marker, pushed.json, host.json
+BOOKS_DIR = Path(os.environ.get("BOOKS_DIR", "/mnt/data/media/books"))   # BookLog's library (audiobooks)
+AUDIOBOOKS = "0_AUDIOBOOKS"       # their folder inside the iPod's music folder
 
 
 class Unreachable(Exception):
@@ -586,6 +592,7 @@ def cmd_stage(a) -> int:
                 f.unlink(missing_ok=True)
     (out / "pushed.json").write_text(json.dumps(names))
     (out / "plan.json").write_text(json.dumps(plan["summary"]))
+    _stage_audiobooks(plan.get("audiobooks"), music, out)
 
     sc = plan["scrobble"]
     if sc["enabled"]:
@@ -597,6 +604,70 @@ def cmd_stage(a) -> int:
           f"{s['albums']} albums, {s['tracks']} tracks, {s['bytes'] / 1e9:.1f} GB, "
           f"{s['playlists']} playlists, scrobble {'on' if sc['enabled'] else 'off'}")
     return 0
+
+
+def _stage_audiobooks(ab: dict | None, music: Path, out: Path) -> None:
+    """BookLog's audiobooks → music/0_AUDIOBOOKS/<Author>/<Title>/<file> (symlinks to the books folder)."""
+    if not ab or not ab.get("ok"):
+        (out / "keep-audiobooks").touch()
+        why = (ab or {}).get("error") or "this Aquaria doesn't send audiobooks"
+        print(f"  audiobooks: left as they are on the iPod ({why})", file=sys.stderr)
+        return
+    root = BOOKS_DIR.resolve()
+    n, size = 0, 0
+    for item in ab.get("items", []):
+        dst, src = Path(item["dst"]), (root / item["src"]).resolve()
+        if dst.is_absolute() or ".." in dst.parts or dst.parts[0] != AUDIOBOOKS or root not in src.parents:
+            continue                                   # only files from the books folder, only into 0_AUDIOBOOKS
+        if not src.is_file():
+            print(f"  audiobook file missing on server, skipped: {item['src']}", file=sys.stderr)
+            continue
+        target = music / dst
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.symlink_to(src)
+            n += 1
+            size += src.stat().st_size
+    if n:
+        print(f"  audiobooks ({ab.get('mode')}): {n} files, {size / 1e9:.2f} GB → FLAC/{AUDIOBOOKS}")
+
+
+def _bookmark(line: str) -> tuple[int, str] | None:
+    """(elapsed ms, file path) of a Rockbox bookmark line. New format: '>flags;index;offset;seed;elapsed;repeat;
+    shuffle[;pitch;speed];<playlist>;<file>' (the file is a basename when the playlist is a folder ending in /);
+    old format: the same without '>' and flags. Elapsed is the 5th number either way."""
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return None
+    f = line[1:].split(";") if line.startswith(">") else line.split(";")
+    if len(f) < 7:
+        return None
+    try:
+        elapsed = int(f[4])
+    except ValueError:
+        return None
+    playlist, name = f[-2], f[-1]
+    path = name if "/" in name else playlist.rstrip("/") + "/" + name
+    return elapsed, path
+
+
+def audiobook_bookmarks(mount: Path) -> list[dict]:
+    """The newest bookmark of each audiobook folder (<folder>.bmark beside it) and of the most-recent list."""
+    out = []
+    files = sorted((mount / "FLAC" / AUDIOBOOKS).rglob("*.bmark")) if (mount / "FLAC" / AUDIOBOOKS).is_dir() else []
+    recent = mount / ".rockbox" / "most-recent.bmark"
+    for f in files + ([recent] if recent.is_file() else []):
+        try:
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            clock = int(f.stat().st_mtime)
+        except OSError:
+            continue
+        for line in lines:
+            b = _bookmark(line)
+            if b and f"/{AUDIOBOOKS}/" in b[1]:
+                out.append({"path": b[1], "elapsed_ms": b[0], "clock": clock})
+                break                                  # the first line is the newest
+    return out
 
 
 def _local_zone() -> str:
@@ -634,7 +705,8 @@ def cmd_plays(a) -> int:
     history = [l for l in (done_log.read_text(encoding="utf-8", errors="replace").splitlines()
                            if done_log.is_file() else [])
                if l.split(":", 1)[0].isdigit() and int(l.split(":", 1)[0]) >= cutoff]
-    if not lines and not any(l and not l.startswith("#") for l in scrobbler):
+    bookmarks = audiobook_bookmarks(root)
+    if not lines and not any(l and not l.startswith("#") for l in scrobbler) and not bookmarks:
         has_logging = any(rb.glob("playback*.log"))
         print("  No new plays on the iPod." + ("" if has_logging else
               " Turn on Rockbox's playback log: run Plugins → Applications → Last.fm Scrobbler"
@@ -645,10 +717,16 @@ def cmd_plays(a) -> int:
     try:
         r = api("POST", sig_path(a.sig) + "/plays",
                 {"lines": lines, "scrobbler": scrobbler, "history": history, "tz": _local_zone(),
-                 "history_collected_at": collected})
+                 "history_collected_at": collected, "bookmarks": bookmarks})
     except Unreachable as e:
         print(f"  Recording plays failed, kept on the iPod for next sync: {e}", file=sys.stderr)
         return 0
+    if r.get("audiobooks"):
+        ab = r["audiobooks"]
+        print(f"  Audiobooks → BookLog: {ab.get('new', 0)} new play(s), {ab.get('sittings', 0)} sitting(s), "
+              f"{ab.get('positions', 0)} position(s)")
+    elif r.get("audiobooks_error"):
+        print(f"  WARN: audiobooks: {r['audiobooks_error']}", file=sys.stderr)
     if r.get("clock_skew"):
         print(f"  WARN: the iPod's clock is about {r['clock_skew'] / 3600:g} h fast — plays were "
               "shifted back. Fix it on the iPod: Settings → Time & Date.")
