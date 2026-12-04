@@ -713,6 +713,15 @@ def favicon():
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
+# iOS asks the site root for these when the page it's saving lacks <link rel="apple-touch-icon">
+# (e.g. a tab opened before the tag existed) and otherwise draws a letter tile.
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+@app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+def apple_touch_icon():
+    return FileResponse(STATIC / "apple-touch-icon.png", media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     return (STATIC / "index.html").read_text()

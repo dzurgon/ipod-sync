@@ -328,6 +328,15 @@ def test_favicon(client):
     assert '<link rel="icon" id="favicon" href="/favicon.ico"' in client.get("/").text
 
 
+def test_home_screen_icon(client):
+    assert '<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">' in client.get("/").text
+    for path in ("/static/apple-touch-icon.png", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+        r = client.get(path)                      # iOS falls back to the root paths
+        assert r.status_code == 200 and r.content[:8] == b"\x89PNG\r\n\x1a\n", path
+    m = client.get("/static/manifest.webmanifest").json()
+    assert {i["sizes"] for i in m["icons"]} == {"180x180", "192x192", "512x512"}
+
+
 def test_playlist_about_is_written_by_its_owner(client, other):
     pid = client.post("/api/playlists", json={"name": "Night drive"}).json()["id"]
     assert client.get(f"/api/playlists/{pid}").json()["about"] is None
