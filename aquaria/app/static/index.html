@@ -638,13 +638,13 @@ function enqueue(tracks, nextUp){
   const idx = tracks.map((_, k)=>start + k);
   if(nextUp) ORDER.splice(POS + 1, 0, ...idx); else ORDER.push(...idx);
   toast(`${nextUp ? "Playing next" : "Added to queue"}: ${tracks.length === 1 ? tracks[0].title : tracks.length + " songs"}`);
-  renderQueue(); savePlayer(true);
+  renderQueue(); shareQueue();
 }
 function dropFromQueue(pos){
   if(pos === POS) return;
   ORDER.splice(pos, 1);
   if(pos < POS) POS--;
-  renderQueue(); savePlayer(true);
+  renderQueue(); shareQueue();
 }
 
 function playAt(pos, convert=false){
@@ -652,6 +652,7 @@ function playAt(pos, convert=false){
   const t = current(); if(!t) return;
   const a = $("#audio");
   if(!convert) scrobbleStart(t);                // a converted retry is the same play
+  OWNER = true; LOADED = t.rel_path;            // this tab is now the device's player
   a.src = srcFor(t, convert);
   a.play().catch(()=>{});                       // failures arrive as the "error" event
   $("#player").classList.add("on"); document.body.classList.add("playing");
@@ -660,6 +661,7 @@ function playAt(pos, convert=false){
   renderNow(); savePlayer(true);
 }
 function next(auto=false){
+  if(!auto && !OWNER && liveElsewhere()) return send({type: "cmd", cmd: "next"});
   if(auto && REPEAT === "one") return playAt(POS);
   if(POS + 1 < ORDER.length) return playAt(POS + 1);
   if(REPEAT === "all" && ORDER.length) return playAt(0);
@@ -667,27 +669,39 @@ function next(auto=false){
   $("#audio").pause(); renderPlayState();       // end of the queue
 }
 function prev(){
-  const a = $("#audio");
-  if(a.currentTime > 3 || POS <= 0) a.currentTime = 0; else playAt(POS - 1);
+  if(!OWNER && liveElsewhere()) return send({type: "cmd", cmd: "prev"});
+  const at = OWNER && loaded() ? $("#audio").currentTime : sharedTime();
+  if(at > 3 || POS <= 0) seekTo(0); else playAt(POS - 1);
 }
 function togglePlay(){
   const a = $("#audio");
   if(!current()) return;
-  a.paused ? a.play().catch(()=>{}) : a.pause();
+  if(OWNER && loaded()) return a.paused ? a.play().catch(()=>{}) : a.pause();
+  if(liveElsewhere()) return send({type: "cmd", cmd: "pause"});    // ⏸ here pauses the tab that's playing
+  takeOver(true);                                                   // ▶ here: play it in this tab
 }
+function seekTo(sec){
+  if(OWNER && loaded()){ $("#audio").currentTime = sec; return; }
+  if(liveElsewhere()) return send({type: "cmd", cmd: "seek", time: sec});
+  if(SHARED) SHARED.time = sec;
+  takeOver(false);
+}
+const durNow = () => OWNER && loaded() ? $("#audio").duration : (SHARED?.duration ?? NaN);
 function setShuffle(on){
   SHUFFLE = on;
   try { localStorage.setItem("aquaria.shuffle", on ? "1" : "0"); } catch(e){}
   ["#pShuf", "#npShuf"].forEach(id=>$(id).setAttribute("aria-pressed", String(on)));
   if(QUEUE.length && POS >= 0) setOrder(ORDER[POS]);   // keep the current track playing
-  renderQueue(); savePlayer(true);
+  renderQueue(); shareQueue();
 }
-function cycleRepeat(){
-  REPEAT = {off: "all", all: "one", one: "off"}[REPEAT];
+function repeatUI(){
   const b = $("#npRepeat");
   b.textContent = REPEAT === "one" ? "🔂" : "🔁";
   b.title = `Repeat: ${REPEAT}`; b.setAttribute("aria-pressed", String(REPEAT !== "off"));
-  savePlayer(true);
+}
+function cycleRepeat(){
+  REPEAT = {off: "all", all: "one", one: "off"}[REPEAT];
+  repeatUI(); shareQueue();
 }
 
 // ── Mini player + Now Playing view ──────────────────────────────────────────
@@ -716,12 +730,13 @@ function renderNow(){
   renderQueue(); renderPlayState();
 }
 function renderPlayState(){
-  const on = !$("#audio").paused;
+  const on = OWNER && loaded() ? !$("#audio").paused : liveElsewhere();
   $("#pPlay").textContent = $("#npPlay").textContent = on ? "⏸" : "▶";
   if("mediaSession" in navigator) navigator.mediaSession.playbackState = on ? "playing" : "paused";
 }
 function renderTime(){
-  const a = $("#audio"), d = a.duration, c = a.currentTime;
+  const a = $("#audio"), mine = OWNER && loaded();
+  const d = mine ? a.duration : (SHARED?.duration ?? NaN), c = mine ? a.currentTime : sharedTime();
   if(!MINISEEK) $("#pProg").style.width = isFinite(d) && d ? `${100 * c / d}%` : "0";
   $("#pSeek").setAttribute("aria-valuenow", isFinite(d) && d ? Math.round(100 * c / d) : 0);
   $("#pTime").textContent = `${clock(c)} / ${clock(d)}`;
@@ -795,10 +810,10 @@ $("#npOpen").onclick = openNP;
 $("#npClose").onclick = closeNP;
 $("#npMenu").onclick = e=>{ e.stopPropagation(); const t = current(); if(t) showAddPop(e.currentTarget, {rel_paths:[t.rel_path]}, [t], {queue:false}); };
 $("#np").addEventListener("click", e=>{ if(e.target.closest("a[data-link]")) closeNP(); });
-$("#npSeek").addEventListener("input", ()=>{ SEEKING = true; const d = A.duration;
+$("#npSeek").addEventListener("input", ()=>{ SEEKING = true; const d = durNow();
   if(isFinite(d)) $("#npCur").textContent = clock(d * $("#npSeek").value / 1000); });
-$("#npSeek").addEventListener("change", ()=>{ const d = A.duration;
-  if(isFinite(d)) A.currentTime = d * $("#npSeek").value / 1000; SEEKING = false; });
+$("#npSeek").addEventListener("change", ()=>{ const d = durNow();
+  if(isFinite(d)) seekTo(d * $("#npSeek").value / 1000); SEEKING = false; });
 $("#npVol").oninput = e=>{ A.volume = +e.target.value; };
 // Scrub on the mini player's progress bar: press / drag anywhere along it (a time tip follows
 // the pointer), release to jump; ← / → skip 5 s when it has focus.
@@ -807,31 +822,33 @@ $("#npVol").oninput = e=>{ A.volume = +e.target.value; };
   const frac = e => { const r = bar.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
   let tip = null;
   const show = f => {
-    const d = A.duration; if(!isFinite(d) || !d) return;
+    const d = durNow(); if(!isFinite(d) || !d) return;
     $("#pProg").style.width = `${f * 100}%`;
     tip = tip || bar.appendChild(Object.assign(document.createElement("span"), {className: "tip"}));
     tip.style.left = `${f * 100}%`; tip.textContent = `${clock(f * d)} / ${clock(d)}`;
   };
   const end = () => { MINISEEK = false; bar.classList.remove("drag"); tip?.remove(); tip = null; };
   bar.addEventListener("pointerdown", e=>{
-    if(!current() || !isFinite(A.duration)) return;
+    if(!current() || !isFinite(durNow())) return;
     e.preventDefault(); try { bar.setPointerCapture(e.pointerId); } catch(_){}
     MINISEEK = true; bar.classList.add("drag"); show(frac(e));
   });
   bar.addEventListener("pointermove", e=>{ if(MINISEEK) show(frac(e)); });
   bar.addEventListener("pointerup", e=>{ if(!MINISEEK) return; const f = frac(e); end();
-    if(isFinite(A.duration)) A.currentTime = f * A.duration; renderTime(); });
+    const d = durNow(); if(isFinite(d)) seekTo(f * d); renderTime(); });
   bar.addEventListener("pointercancel", ()=>{ end(); renderTime(); });
   bar.addEventListener("keydown", e=>{
-    if(!current() || !isFinite(A.duration)) return;
+    const d = durNow(); if(!current() || !isFinite(d)) return;
     if(e.key === "ArrowRight" || e.key === "ArrowLeft"){
-      e.preventDefault(); A.currentTime = Math.min(A.duration, Math.max(0, A.currentTime + (e.key === "ArrowRight" ? 5 : -5)));
+      const now = OWNER && loaded() ? A.currentTime : sharedTime();
+      e.preventDefault(); seekTo(Math.min(d, Math.max(0, now + (e.key === "ArrowRight" ? 5 : -5))));
     }
   });
 })();
 $("#npQueue").onclick = e=>{
   const d = e.target.closest("[data-qdrop]"); if(d){ e.stopPropagation(); return dropFromQueue(+d.dataset.qdrop); }
-  const r = e.target.closest("[data-qpos]"); if(r && +r.dataset.qpos !== POS) playAt(+r.dataset.qpos);
+  const r = e.target.closest("[data-qpos]"); if(!r || +r.dataset.qpos === POS) return;
+  if(!OWNER && liveElsewhere()) send({type: "cmd", cmd: "playAt", pos: +r.dataset.qpos}); else playAt(+r.dataset.qpos);
 };
 document.addEventListener("keydown", e=>{
   const typing = e.target.closest("input,textarea,select");
@@ -847,58 +864,154 @@ if("mediaSession" in navigator){
 }
 
 
-// ── Playback survives a refresh ─────────────────────────────────────────────
-// The queue, the song, where you were in it, shuffle / repeat / volume and the scrobble's
-// progress are kept for this browser tab (sessionStorage outlives a reload). On load the
-// player comes back at the same spot and carries on; if the browser won't start audio on
-// its own after a reload, it waits paused, and your first click or key press resumes it.
-const PSTATE = "aquaria.player";
-let RESTORING = false, PSAVED = 0;
-function savePlayer(force=false){
-  if(RESTORING || (!force && Date.now() - PSAVED < 2000)) return;
-  PSAVED = Date.now();
-  const a = $("#audio"), t = current();
-  try {
-    if(!t){ sessionStorage.removeItem(PSTATE); return; }
-    sessionStorage.setItem(PSTATE, JSON.stringify({
-      queue: QUEUE.slice(0, 3000).map(q=>({rel_path:q.rel_path, title:q.title, artist:q.artist, album:q.album})),
-      order: ORDER.filter(k=>k < 3000), pos: POS, time: a.currentTime || 0, playing: !a.paused,
-      converted: a.src.includes("/stream/"), repeat: REPEAT, volume: a.volume,
-      play: PLAY && {started: PLAY.started, heard: PLAY.heard, done: PLAY.done}}));
-  } catch(_){}
+// ── One player per device: every tab shows it, one tab plays it ─────────────
+// The queue, song, position, shuffle / repeat / volume and the scrobble's progress are kept
+// in localStorage (shared by this browser's tabs) and announced on a BroadcastChannel. Only
+// the "owner" tab plays; the others show the same song and work as remotes: ⏸, seeking,
+// ⏮ / ⏭ and picking from the queue control the tab that's playing. Starting a song in a
+// tab — or ▶ when nothing is playing — moves playback there and the old tab goes quiet.
+// A reload carries on where it was (if the browser allows autoplay; otherwise it waits
+// paused and the first click resumes); a new tab opens on the last song, paused.
+const PSTATE = "aquaria.player", LIVE_MS = 6500;
+const CH = "BroadcastChannel" in window ? new BroadcastChannel("aquaria-player") : null;
+const INSTANCE = Math.random().toString(36).slice(2);     // this page load (a reload is a new one)
+let TAB_ID = (()=>{ try { let id = sessionStorage.getItem("aquaria.tab");
+  if(!id){ id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem("aquaria.tab", id); } return id;
+} catch(_){ return Math.random().toString(36).slice(2, 10); } })();
+let OWNER = false, SHARED = null, RESTORING = false, PSAVED = 0, LOADED = null;
+const loaded = () => !!current() && LOADED === current().rel_path;
+const readShared = () => { try { return JSON.parse(localStorage.getItem(PSTATE) || "null"); } catch(_){ return null; } };
+// Another tab is playing right now (its ~2 s heartbeat is fresh).
+const liveElsewhere = () => !!(SHARED && SHARED.owner !== TAB_ID && SHARED.playing && Date.now() - SHARED.at < LIVE_MS);
+const sharedTime = () => !SHARED ? 0 : (SHARED.time || 0) + (liveElsewhere() ? (Date.now() - SHARED.at) / 1000 : 0);
+const send = msg => { try { CH?.postMessage({...msg, inst: INSTANCE}); } catch(_){} };
+
+function snapshot(){
+  // mine: the current song is in this tab's player — even before its first bytes arrive, so a
+  // song just started says "playing" from 0:00 at once, not the last song's position and ▶.
+  const a = $("#audio"), mine = loaded();
+  const same = !!SHARED && SHARED.queue?.[SHARED.order?.[SHARED.pos]]?.rel_path === current()?.rel_path;
+  return {owner: TAB_ID, at: Date.now(),
+    queue: QUEUE.slice(0, 3000).map(q=>({rel_path:q.rel_path, title:q.title, artist:q.artist, album:q.album})),
+    order: ORDER.filter(k=>k < 3000), pos: POS,
+    time: mine ? a.currentTime : (same ? SHARED.time || 0 : 0),
+    duration: mine ? (isFinite(a.duration) ? a.duration : null) : (same ? SHARED.duration ?? null : null),
+    playing: mine && !a.paused, converted: mine ? a.src.includes("/stream/") : same && !!SHARED.converted,
+    repeat: REPEAT, shuffle: SHUFFLE, volume: a.volume,
+    play: PLAY && {rel: PLAY.t.rel_path, started: PLAY.started, heard: PLAY.heard, done: PLAY.done}};
 }
-function restorePlayer(){
-  let st; try { st = JSON.parse(sessionStorage.getItem(PSTATE) || "null"); } catch(_){}
-  if(!st?.queue?.length || !st.queue[st.order?.[st.pos]]) return;
-  RESTORING = true;                                           // no saving until we're back in place
+// Only the owner writes the shared state — on every change, and every ~2 s while playing.
+function savePlayer(force=false){
+  if(!OWNER || RESTORING || (!force && Date.now() - PSAVED < 2000) || !current()) return;
+  PSAVED = Date.now();
+  SHARED = snapshot();
+  try { localStorage.setItem(PSTATE, JSON.stringify(SHARED)); } catch(_){}
+  send({type: "state", st: SHARED});
+}
+// A queue / shuffle / repeat change made in this tab.
+function shareQueue(){
+  if(OWNER) return savePlayer(true);
+  if(liveElsewhere()) return send({type: "queue", queue: QUEUE, order: ORDER, repeat: REPEAT, shuffle: SHUFFLE});
+  OWNER = true; savePlayer(true);                       // nothing playing anywhere: this tab takes charge
+}
+// Show the device's player as another tab left it.
+function applyShared(st){
+  const before = current()?.rel_path;
   QUEUE = st.queue; ORDER = st.order; POS = st.pos;
-  REPEAT = {off: "one", all: "off", one: "all"}[st.repeat || "off"]; cycleRepeat();   // lands on st.repeat
-  const a = $("#audio"), t = current();
-  if(typeof st.volume === "number"){ a.volume = st.volume; $("#npVol").value = st.volume; }
-  PLAY = st.play ? {t, last: null, ...st.play} : null;     // same play: not scrobbled twice
-  a.src = srcFor(t, st.converted);
+  if(st.repeat && st.repeat !== REPEAT){ REPEAT = st.repeat; repeatUI(); }
+  if(!!st.shuffle !== SHUFFLE){ SHUFFLE = !!st.shuffle; ["#pShuf", "#npShuf"].forEach(id=>$(id).setAttribute("aria-pressed", String(SHUFFLE))); }
+  $("#player").classList.add("on"); document.body.classList.add("playing");
+  if(current()?.rel_path !== before) renderNow(); else { renderQueue(); renderPlayState(); }
+  renderTime(); favFromAudio();
+}
+// Play (or get ready to play) the current song here, from where the device's player is.
+// play() is called straight away — inside the click — so browsers allow it; the "#t=" start
+// offset and a seek once the length is known put it at the right moment.
+function takeOver(playAfter){
+  const t = current(); if(!t) return Promise.resolve();
+  const a = $("#audio"), st = SHARED, at = sharedTime();
+  OWNER = true;
+  if(st?.play?.rel === t.rel_path) PLAY = {t, last: null, ...st.play};      // same play: not scrobbled twice
+  else if(PLAY?.t.rel_path !== t.rel_path) PLAY = {t, started: Math.floor(Date.now() / 1000), heard: 0, last: null, done: false};
+  if(typeof st?.volume === "number"){ a.volume = st.volume; $("#npVol").value = st.volume; }
+  let p = Promise.resolve();
+  if(loaded() && a.readyState >= 1){
+    if(Math.abs(a.currentTime - at) > 1) a.currentTime = at;
+    if(playAfter) p = a.play();
+    savePlayer(true); renderTime();
+    return p;
+  }
+  RESTORING = true; LOADED = t.rel_path;
+  a.src = srcFor(t, st?.converted) + (at > 0.5 ? `#t=${at.toFixed(1)}` : "");
   a.preload = "auto";
-  a.addEventListener("error", ()=>{ RESTORING = false; }, {once: true});
+  if(playAfter) p = a.play();
   a.addEventListener("loadedmetadata", ()=>{
-    if(st.time && isFinite(a.duration)) a.currentTime = Math.min(st.time, Math.max(0, a.duration - 1));
-    RESTORING = false;
-    if(!st.playing) return renderTime();
-    a.play().catch(()=>{                                     // autoplay blocked after a reload
-      const resume = e=>{
+    if(isFinite(a.duration) && Math.abs(a.currentTime - at) > 1.5) a.currentTime = Math.min(at, Math.max(0, a.duration - 0.5));
+    RESTORING = false; savePlayer(true); renderTime();
+  }, {once: true});
+  a.addEventListener("error", ()=>{ RESTORING = false; }, {once: true});
+  return p;
+}
+
+CH && CH.addEventListener("message", ({data: m}) => {
+  if(!m || m.inst === INSTANCE) return;
+  if(m.type === "state"){
+    SHARED = m.st;
+    if(m.st.owner !== TAB_ID && OWNER){ OWNER = false; if(!$("#audio").paused) $("#audio").pause(); }  // it moved there
+    if(!OWNER) applyShared(m.st);
+  } else if(m.type === "queue" && OWNER){              // a remote tab edited the queue
+    const cur = ORDER[POS];
+    QUEUE = m.queue; ORDER = m.order; POS = Math.max(0, ORDER.indexOf(cur));
+    if(m.repeat !== REPEAT){ REPEAT = m.repeat; repeatUI(); }
+    SHUFFLE = !!m.shuffle; ["#pShuf", "#npShuf"].forEach(id=>$(id).setAttribute("aria-pressed", String(SHUFFLE)));
+    renderQueue(); savePlayer(true);
+  } else if(m.type === "cmd" && OWNER){                 // a remote tab pressed a control
+    const a = $("#audio");
+    if(m.cmd === "pause") a.paused ? a.play().catch(()=>{}) : a.pause();
+    else if(m.cmd === "seek") a.currentTime = m.time;
+    else if(m.cmd === "next") next();
+    else if(m.cmd === "prev") prev();
+    else if(m.cmd === "playAt") playAt(m.pos);
+  } else if(m.type === "hello" && m.id === TAB_ID){    // a duplicated tab copied this tab's id
+    send({type: "dup", id: TAB_ID});
+  } else if(m.type === "dup" && m.id === TAB_ID && !OWNER){
+    TAB_ID = Math.random().toString(36).slice(2, 10);
+    try { sessionStorage.setItem("aquaria.tab", TAB_ID); } catch(_){}
+  }
+});
+// Another tab's state also arrives through storage events (e.g. without BroadcastChannel).
+window.addEventListener("storage", e=>{
+  if(e.key !== PSTATE || CH) return;
+  const st = readShared(); if(!st) return;
+  SHARED = st;
+  if(st.owner !== TAB_ID && OWNER){ OWNER = false; if(!$("#audio").paused) $("#audio").pause(); }
+  if(!OWNER) applyShared(st);
+});
+
+function restorePlayer(){
+  send({type: "hello", id: TAB_ID});
+  setTimeout(()=>{                                      // give a duplicated tab's "dup" a moment
+    const st = readShared();
+    if(!st?.queue?.length || !st.queue[st.order?.[st.pos]]) return;
+    SHARED = st; applyShared(st);
+    if(typeof st.volume === "number"){ $("#audio").volume = st.volume; $("#npVol").value = st.volume; }
+    if(!(st.owner === TAB_ID && st.playing)) return;    // a new tab (or another is playing): just show it
+    takeOver(true).catch(()=>{                          // this tab was playing: a reload — carry on
+      const a = $("#audio"), resume = e=>{              // autoplay blocked: the first click resumes
         ["pointerdown", "keydown"].forEach(ev=>document.removeEventListener(ev, resume, true));
-        if(e.target.closest?.("#player, #np")) return;       // they're using the controls themselves
-        if(a.paused) a.play().catch(()=>{});
+        if(e.target.closest?.("#player, #np")) return;  // they're using the controls themselves
+        if(a.paused && OWNER) a.play().catch(()=>{});
       };
       ["pointerdown", "keydown"].forEach(ev=>document.addEventListener(ev, resume, true));
       toast(autoplayTip(), true);
     });
-  }, {once: true});
-  $("#player").classList.add("on"); document.body.classList.add("playing");
-  renderNow(); renderTime();
+  }, 150);
 }
 A.addEventListener("timeupdate", ()=>savePlayer());
-["play", "pause", "volumechange", "ended"].forEach(ev=>A.addEventListener(ev, ()=>savePlayer(true)));
+["play", "playing", "pause", "volumechange", "ended", "seeked", "durationchange"].forEach(ev=>A.addEventListener(ev, ()=>savePlayer(true)));
 window.addEventListener("pagehide", ()=>savePlayer(true));
+// Remotes keep their clock, play button and tab icon moving with the playing tab.
+setInterval(()=>{ if(!OWNER && SHARED){ renderTime(); renderPlayState(); favFromAudio(); } }, 500);
 
 
 // The browser wouldn't start audio by itself after the reload. Say how to let it, once.
@@ -940,7 +1053,9 @@ function setFav(state){
 }
 function favFromAudio(){
   const a = $("#audio");
-  if(!current() || a.ended) return setFav("idle");
+  if(!current()) return setFav("idle");
+  if(!(OWNER && loaded())) return setFav(liveElsewhere() ? "playing" : "paused");
+  if(a.ended) return setFav("idle");
   if(a.paused) return setFav("paused");
   setFav(a.readyState < 3 ? "loading" : "playing");
 }
