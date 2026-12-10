@@ -34,6 +34,9 @@ environment (ipod-sync.sh sources /etc/ipod-sync/aquaria.env). Subcommands:
                                       .rockbox/playback_scrobbled.log (IPOD_TIMEZONE = the
                                       iPod clock's zone, e.g. America/Chicago). Rockbox bookmarks
                                       in FLAC/0_AUDIOBOOKS go along (BookLog: where you got to)
+  rockbox-db --mount M                turn on the Rockbox database's Auto Update, so the iPod's
+                                      next start-up adds what this sync copied (Rockbox scans
+                                      only then, and never after USB). exit 3: no database yet
   report    --sig S --status syncing|ok|warning|error|unmounting|safe|removed [--message TEXT] [--stats JSON]
                                       ok/warning/error are results; syncing/unmounting/safe/removed
                                       only update the live state shown on the My iPod page
@@ -757,6 +760,59 @@ def cmd_plays(a) -> int:
     return 0
 
 
+# Rockbox's database (tagcache) only scans for new and changed files once, shortly after it
+# starts — and only when its "Auto Update" setting is on (off by default) and a database
+# already exists. Nothing on the disk can trigger a scan, and leaving USB mode doesn't either.
+# So each sync makes sure the setting is on; the iPod's next start-up then adds this sync.
+ROCKBOX_AUTOUPDATE = "tagcache_autoupdate: on"
+NO_ROCKBOX_DB = 3
+
+
+def _autoupdate_on(cfg: Path) -> bool | None:
+    """Ensure cfg (a Rockbox config.cfg) has Auto Update on. True = changed, False = already
+    on, None = left alone (not text we can safely rewrite)."""
+    try:
+        text = cfg.read_bytes().decode("utf-8") if cfg.exists() else ""
+    except (OSError, UnicodeDecodeError):
+        return None
+    nl = "\r\n" if "\r\n" in text else "\n"
+    out, done = [], False
+    for line in text.splitlines():
+        if line.strip().lower().startswith("tagcache_autoupdate"):
+            if done:
+                continue                                   # a duplicate: drop it
+            line, done = ROCKBOX_AUTOUPDATE, True
+        out.append(line)
+    if not done:
+        out.append(ROCKBOX_AUTOUPDATE)
+    new = nl.join(out) + nl
+    if new == text:
+        return False
+    tmp = cfg.with_name(cfg.name + ".aquaria-tmp")
+    tmp.write_bytes(new.encode("utf-8"))
+    os.replace(tmp, cfg)                                   # never a half-written config
+    return True
+
+
+def cmd_rockbox_db(a) -> int:
+    rb = Path(a.mount) / ".rockbox"
+    if not rb.is_dir():
+        print("  Not a Rockbox iPod — no database to update.")
+        return 0
+    cfgs = [rb / "config.cfg"] + ([rb / "config.cfg.new"] if (rb / "config.cfg.new").exists() else [])
+    changed = [_autoupdate_on(c) for c in cfgs]           # .new replaces config.cfg at boot
+    if None in changed:
+        print("  Couldn't read Rockbox's config.cfg — turn on Settings → General Settings → Database → "
+              "Auto Update on the iPod yourself.")
+    if not (rb / "database_idx.tcd").exists():
+        print("  Rockbox has no music database yet. On the iPod, once: Settings → General Settings → "
+              "Database → Initialize Now. After that it updates itself when it starts up.")
+        return NO_ROCKBOX_DB
+    print(f"  Rockbox database: Auto Update {'turned on' if any(changed) else 'is on'} — the iPod adds this "
+          "sync's music the next time it starts up. To see it now: unplug, then hold Menu + Select to restart.")
+    return 0
+
+
 def cmd_report(a) -> int:
     try:
         api("POST", sig_path(a.sig) + "/report",
@@ -780,6 +836,7 @@ def main() -> int:
     p = sub.add_parser("stage"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
     p.add_argument("--music-root", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("prune"); p.add_argument("--mount", required=True); p.add_argument("--pushed", required=True)
+    p = sub.add_parser("rockbox-db"); p.add_argument("--mount", required=True)
     p = sub.add_parser("report"); p.add_argument("--sig", required=True)
     p.add_argument("--status", required=True, choices=["syncing", "ok", "warning", "error", "unmounting", "safe", "removed", "dryrun"])
     p.add_argument("--message", default=""); p.add_argument("--stats", default="")
@@ -787,7 +844,7 @@ def main() -> int:
     try:
         return {"identify": cmd_identify, "seen": cmd_seen, "pull": cmd_pull, "stage": cmd_stage,
                 "prune": cmd_prune, "relocate": cmd_relocate, "preview": cmd_preview, "plays": cmd_plays,
-                "report": cmd_report}[a.cmd](a)
+                "rockbox-db": cmd_rockbox_db, "report": cmd_report}[a.cmd](a)
     except Unreachable as e:
         print(f"Aquaria error: {e}", file=sys.stderr)
         return 20

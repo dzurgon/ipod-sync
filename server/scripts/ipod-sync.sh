@@ -324,6 +324,20 @@ log "Playlist sync complete."
 fi   # legacy mode
 
 # ══════════════════════════════════════════════════════════════════════════════
+# 4b. ROCKBOX DATABASE  — Rockbox only scans for new music when it starts up, and only with
+#     the database's Auto Update on: make sure it is, so the next start-up adds this sync.
+# ══════════════════════════════════════════════════════════════════════════════
+section "Rockbox database"
+RB_NOTE=""
+rb_rc=0
+python3 "$AQUARIA_SYNC" rockbox-db --mount "$IPOD_MOUNT" 2>&1 | tee -a "$LOGFILE" || rb_rc=$?
+if (( rb_rc == 3 )); then
+  RB_NOTE=" · Rockbox has no music database yet: on the iPod, Settings → General Settings → Database → Initialize Now (once)"
+elif (( rb_rc != 0 )); then
+  warn "couldn't check Rockbox's database settings (exit $rb_rc)"
+fi
+
+# ══════════════════════════════════════════════════════════════════════════════
 # 5. SCROBBLE
 # ══════════════════════════════════════════════════════════════════════════════
 section "Scrobbling plays → Last.fm"
@@ -384,11 +398,11 @@ fi
 if [[ "$MODE" == "aquaria" ]]; then
   if (( SKIPPED )); then
     python3 "$AQUARIA_SYNC" report --sig "$IPOD_SIG" --status warning \
-      --message "Synced, but $SKIPPED file(s) couldn't be copied (names the iPod can't store) — see $(basename "$LOGFILE")" \
+      --message "Synced, but $SKIPPED file(s) couldn't be copied (names the iPod can't store) — see $(basename "$LOGFILE")$RB_NOTE" \
       --stats "$(cat "$STAGE/plan.json")" || true
   else
     python3 "$AQUARIA_SYNC" report --sig "$IPOD_SIG" --status ok \
-      --message "Synced" --stats "$(cat "$STAGE/plan.json")" || true
+      --message "Synced$RB_NOTE" --stats "$(cat "$STAGE/plan.json")" || true
   fi
 fi
 
