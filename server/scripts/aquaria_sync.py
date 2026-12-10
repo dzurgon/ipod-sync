@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,7 @@ from pathlib import Path
 
 URL = os.environ.get("AQUARIA_URL", "http://127.0.0.1:8337").rstrip("/")
 TOKEN = os.environ.get("AQUARIA_HOST_TOKEN", "")
+_ROCKBOX_VOLUME = re.compile(r"^/<[A-Za-z]+\d*>(?=/)")   # Rockbox writes /<HDD0>/FLAC/…
 STATE_DIR = ".aquaria"            # on the iPod: id marker, pushed.json, host.json
 BOOKS_DIR = Path(os.environ.get("BOOKS_DIR", "/mnt/data/media/books"))   # BookLog's library (audiobooks)
 AUDIOBOOKS = "0_AUDIOBOOKS"       # their folder inside the iPod's music folder
@@ -200,6 +202,41 @@ def cmd_seen(a) -> int:
     return 11 if r.get("dry_run") else 0          # 11: look, report, change nothing
 
 
+PUSHED_COPIES = "pushed"       # STATE_DIR/pushed/<name>.m3u: each playlist as we last pushed it
+
+
+def _m3u_lines(f: Path) -> list[str]:
+    """A playlist's tracks as comparable lines: no comments, no Rockbox volume (/<HDD0>), one
+    Unicode form."""
+    out = []
+    for l in f.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff").splitlines():
+        l = l.strip()
+        if l and not l.startswith("#"):
+            out.append(_nfc(_ROCKBOX_VOLUME.sub("", l)))
+    return out
+
+
+def _pull_liked(mount: Path, sig: str, plan: dict) -> None:
+    """Songs added to (or removed from) Liked on the iPod since we last pushed it → ♥ in Aquaria,
+    so they survive this sync's push and show in the web player. Without a copy of the last push
+    (the first time), only additions count."""
+    name = next((p["name"] for p in plan["playlists"] if p.get("liked")), None)
+    if not name:
+        return
+    f = mount / "Playlists" / (_safe_name(name) + ".m3u")
+    if not f.is_file():
+        return                                     # gone from the iPod: no reason to un-♥ everything
+    now = _m3u_lines(f)
+    base_f = mount / STATE_DIR / PUSHED_COPIES / f.name
+    base = _m3u_lines(base_f) if base_f.is_file() else []
+    added = [l for l in dict.fromkeys(now) if l not in set(base)]
+    removed = [l for l in dict.fromkeys(base) if l not in set(now)] if base_f.is_file() else []
+    if not added and not removed:
+        return
+    r = api("POST", sig_path(sig) + "/liked", {"added": added, "removed": removed})
+    print(f"  Liked on the iPod: {r['added']} song(s) added, {r['removed']} removed → ♥ in Aquaria")
+
+
 def cmd_pull(a) -> int:
     mount = Path(a.mount)
     pdir = mount / "Playlists"
@@ -224,6 +261,7 @@ def cmd_pull(a) -> int:
         f.rename(f.with_name(f.name + ".imported"))
         print(f"  imported playlist from iPod: {f.name} -> {r['name']} (original kept as {f.name}.imported)")
         n += 1
+    _pull_liked(mount, a.sig, plan)
     print(f"  {n} new playlist(s) imported from the iPod.")
     return 0
 
@@ -625,6 +663,15 @@ def cmd_prune(a) -> int:
         jpg = _safe_name(name) + ".jpg"
         if not (staged / jpg).is_file() and (pdir / jpg).is_file():
             (pdir / jpg).unlink()
+    # What we just pushed, for the next sync to see what changed on the iPod (_pull_liked).
+    copies = Path(a.mount) / STATE_DIR / PUSHED_COPIES
+    copies.mkdir(parents=True, exist_ok=True)
+    keep = {f.name for f in staged.glob("*.m3u")}
+    for f in copies.glob("*.m3u"):
+        if f.name not in keep:
+            f.unlink()
+    for name in keep:
+        shutil.copyfile(staged / name, copies / name)
     return 0
 
 

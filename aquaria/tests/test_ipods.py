@@ -74,13 +74,13 @@ def test_plan_selected_flat_and_scrobble(client, other):
     plan = client.get(f"/api/host/ipods/{SIG}/plan", headers=H).json()
     dst = {m["dst"] for m in plan["music"]}
     assert dst == {"Radiohead/OK Computer (1997)", "Pete Seeger/We Shall Overcome (1963)"}
-    assert [p["name"] for p in plan["playlists"]] == ["Folk Mix"]
-    assert "/FLAC/Pete Seeger/We Shall Overcome (1963)/" in plan["playlists"][0]["m3u"]
+    assert [p["name"] for p in plan["playlists"]] == ["Liked", "Folk Mix"]    # Liked always goes (empty here)
+    assert "/FLAC/Pete Seeger/We Shall Overcome (1963)/" in plan["playlists"][1]["m3u"]
     assert plan["scrobble"] == {"enabled": True, "lastfm_user": "jfm", "session_key": "sk1"}
 
     # their playlist going private drops it from my iPod
     other.patch(f"/api/playlists/{theirs['id']}", json={"is_public": False})
-    assert client.get(f"/api/host/ipods/{SIG}/plan", headers=H).json()["playlists"] == []
+    assert [p["name"] for p in client.get(f"/api/host/ipods/{SIG}/plan", headers=H).json()["playlists"]] == ["Liked"]
 
 
 def test_pull_playlist_from_ipod_and_report(client):
@@ -309,3 +309,46 @@ def test_dry_run_flag_reaches_the_host_and_its_report_changes_nothing(client):
     a = client.get("/api/activity").json()["activity"][0]
     assert a["message"].startswith("Dry run:") and a["detail"] == {"status": "dryrun"}
     assert client.get("/api/ipods").json()["ipods"][0]["last_sync"] is None          # not a sync
+
+
+def test_liked_goes_to_the_ipod_and_hearts_come_back(client, tmp_path, monkeypatch):
+    """Liked always rides along (even empty, so there's something to add to on the iPod); songs
+    added to it — or taken out — on the iPod come back as ♥ at the next sync, then both sides match."""
+    import shutil
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "scripts"))
+    import aquaria_sync as host
+    seen(client); link(client)
+    client.patch(f"/api/ipods/{SIG}", json={"own_playlists": False})       # Liked goes regardless
+
+    def api(method, path, body=None, ok404=False):
+        r = client.request(method, path, json=body, headers=H)
+        assert r.status_code < 300, r.text
+        return r.json()
+    monkeypatch.setattr(host, "api", api)
+    monkeypatch.setattr(host, "fetch", lambda path: None)
+    ns = lambda **k: type("A", (), k)()
+    ipod = tmp_path / "ipod"; (ipod / "Playlists").mkdir(parents=True); (ipod / ".aquaria").mkdir()
+    a, b = "0_POP/Charli XCX/BRAT (2025)/01 - 360.flac", "0_POP/Charli XCX/BRAT (2025)/02 - Club classics.flac"
+
+    def sync():
+        host.cmd_pull(ns(mount=str(ipod), sig=SIG))
+        stage = tmp_path / f"stage{len(list(tmp_path.glob('stage*')))}"
+        host.cmd_stage(ns(mount=str(ipod), sig=SIG, music_root=str(tmp_path / "lib"), out=str(stage)))
+        for f in (stage / "playlists").glob("*.m3u"):                       # the playlists push
+            shutil.copyfile(f, ipod / "Playlists" / f.name)
+        host.cmd_prune(ns(mount=str(ipod), pushed=str(stage / "pushed.json")))
+        shutil.copyfile(stage / "pushed.json", ipod / ".aquaria" / "pushed.json")
+        return (ipod / "Playlists" / "Liked.m3u").read_text().splitlines()[1:]
+
+    assert sync() == []                                                     # there, empty, before any ♥
+    client.put("/api/liked", json={"rel_path": a, "liked": True})           # ♥ on the web
+    assert sync() == [f"/FLAC/{a}"]
+
+    # On the iPod: Rockbox's "Add to playlist" appends with its volume prefix; one song taken out.
+    (ipod / "Playlists" / "Liked.m3u").write_text(f"#EXTM3U\n/<HDD0>/FLAC/{b}\n")
+    assert sync() == [f"/FLAC/{b}"]
+    assert client.get("/api/liked").json()["rel_paths"] == [b]              # the web player's ♥
+    assert any("in Liked on" in x["message"] for x in client.get("/api/activity").json()["activity"])
+    assert sync() == [f"/FLAC/{b}"]                                         # settled: nothing more changes

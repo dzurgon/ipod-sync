@@ -6,6 +6,7 @@ The host's udev → ipod-sync.sh pipeline identifies a connected iPod by a stabl
 
     POST /api/host/ipods/<sig>/seen       register the sighting (unlinked iPods stop here)
     POST /api/host/ipods/<sig>/playlists  import a playlist created on the iPod
+    POST /api/host/ipods/<sig>/liked      songs added to / removed from Liked on the iPod → the ♥
     GET  /api/host/ipods/<sig>/plan       what this iPod should hold
     POST /api/host/ipods/<sig>/report     sync outcome → status + the owner's activity feed
     POST /api/host/ipods/<sig>/plays      Rockbox's playback.log → the owner's Last.fm
@@ -101,6 +102,9 @@ def pushed_playlist_ids(ipod: dict, owner_id: int) -> list[int]:
     if sync["own_playlists"]:
         ids += [r["id"] for r in state.conn.execute(
             "SELECT id FROM playlists WHERE user_id=? ORDER BY LOWER(name)", (owner_id,))]
+    liked = playlists.liked_playlist(state.conn, config.PLAYLIST_DIR, owner_id)
+    if liked and liked not in ids:                 # the owner's Liked always goes (see host_liked)
+        ids.append(liked)
     for pid in sync["playlists"]:
         # others' playlists only while they stay public
         ok = state.conn.execute("SELECT 1 FROM playlists WHERE id=? AND (is_global=1 OR user_id=?)",
@@ -156,12 +160,14 @@ def build_plan(ipod: dict, owner_id: int, books: dict | None = None) -> dict:
 
     # Playlists as Rockbox-friendly absolute paths; duplicate names get the owner appended.
     out_pls, seen = [], set()
+    liked = playlists.liked_playlist(state.conn, config.PLAYLIST_DIR, owner_id)
     for p in pl_data:
         name = p["name"] if p["name"].lower() not in seen else f'{p["name"]} - {p["owner"]}'
         seen.add(name.lower())
         lines = [f"/{IPOD_MUSIC_DIR}/{project(i['rel_path'], layout)}"
                  for i in p["items"] if i["rel_path"]]
         out_pls.append({"id": p["id"], "name": name, "owner": p["owner"], "cover": bool(p["cover"]),
+                        "liked": p["id"] == liked,
                         "m3u": "#EXTM3U\n" + "".join(l + "\n" for l in lines),
                         "n_tracks": len(lines)})
 
@@ -471,6 +477,56 @@ def host_import_playlist(sig: str, body: PulledPlaylist):
     return {"id": pid, "name": name}
 
 
+class LikedChanges(BaseModel):
+    added: list[str] = []
+    removed: list[str] = []
+
+
+def _ipod_track(ip: dict, line: str) -> str | None:
+    """The library track an iPod playlist line points at (Rockbox's /<HDD0>/FLAC/… or our /FLAC/…)."""
+    line = _ROCKBOX_VOLUME.sub("", line.strip())
+    prefix = f"/{IPOD_MUSIC_DIR}/"
+    line = line[len(prefix):] if line.startswith(prefix) else line.lstrip("/")
+    if not line:
+        return None
+    if ip["layout"] == "flat":                 # the genre folder isn't on the iPod: find it
+        for r in state.conn.execute("SELECT rel_path FROM tracks WHERE rel_path LIKE ? ESCAPE '\\'",
+                                    ("%/" + line.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"),)):
+            if project(r["rel_path"], "flat") == line:
+                return r["rel_path"]
+    # Exact only (as moved/renamed since, or in another case): a fuzzy guess could ♥ the wrong song.
+    row = state.conn.execute("SELECT rel_path FROM tracks WHERE rel_path=? COLLATE NOCASE",
+                             (playlists._current(state.conn, line),)).fetchone()
+    return row["rel_path"] if row else None
+
+
+@router.post("/api/host/ipods/{sig}/liked", dependencies=[Depends(require_host)])
+def host_liked(sig: str, body: LikedChanges):
+    """Songs added to / removed from the Liked playlist on the iPod since the last sync (the host
+    compares the iPod's copy with the one it last pushed): ♥ / un-♥ them for the iPod's owner,
+    before the plan is built, so the push carries both sides' changes."""
+    ip = _linked(sig)
+    if not ip:
+        raise HTTPException(404, "iPod not linked")
+    with state.write_lock:
+        liked = set(playlists.liked_paths(state.conn, ip["user_id"]))
+        added = [r for r in dict.fromkeys(_ipod_track(ip, l) for l in body.added) if r and r not in liked]
+        removed = [r for r in dict.fromkeys(_ipod_track(ip, l) for l in body.removed)
+                   if r and r in liked and r not in added]
+        for rel in added:
+            playlists.set_liked(state.conn, config.PLAYLIST_DIR, ip["user_id"], rel, True)
+        for rel in removed:
+            playlists.set_liked(state.conn, config.PLAYLIST_DIR, ip["user_id"], rel, False)
+        if added or removed:
+            pid = playlists.liked_playlist(state.conn, config.PLAYLIST_DIR, ip["user_id"])
+            what = " and ".join(x for x in (f"♥ {len(added)} song{'s' * (len(added) != 1)}" if added else "",
+                                            f"removed {len(removed)}" if removed else "") if x)
+            _activity(ip["user_id"], ip["id"], "playlist", f"{what} in Liked on {ip['name']}",
+                      {"playlist_id": pid, "playlist": "Liked"})
+            state.conn.commit()
+    return {"added": len(added), "removed": len(removed)}
+
+
 @router.get("/api/host/ipods/{sig}/plan", dependencies=[Depends(require_host)])
 def host_plan(sig: str):
     ip = _linked(sig)
@@ -481,6 +537,8 @@ def host_plan(sig: str):
     books = booklog.audiobooks(ip["sync"].get("audiobooks", "off"), fresh=True)    # outside the lock: network
     with state.write_lock:
         indexer.scan(state.conn, config.MUSIC_ROOT)
+        # Always a Liked on the iPod, even empty: songs added to it there come back as ♥ (host_liked).
+        playlists.liked_playlist(state.conn, config.PLAYLIST_DIR, ip["user_id"], create=True)
         plan = build_plan(ip, ip["user_id"], books)
         _remember_plan(ip, plan.pop("_included"))
         _remember_audiobooks(ip, books)
