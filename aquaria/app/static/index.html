@@ -314,10 +314,12 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .modal .zoom{display:flex;align-items:center;gap:10px;margin:12px 0}
   .modal .zoom input{flex:1;accent-color:var(--aqua)}
 
-  .toast{position:fixed;right:16px;top:16px;z-index:30;background:var(--surface);border:1px solid var(--aqua);
-         border-radius:12px;padding:10px 14px;font-size:13px;opacity:0;transform:translateY(-8px);
-         transition:.2s;pointer-events:none}
-  .toast.on{opacity:1;transform:none}
+  /* toasts rise from the bottom of the page, just above the player bar (or the screen's edge) */
+  .toast{position:fixed;left:50%;bottom:16px;z-index:50;background:var(--surface);border:1px solid var(--aqua);
+         border-radius:12px;padding:10px 16px;font-size:13px;opacity:0;transform:translate(-50%, 10px);
+         transition:opacity .2s, transform .2s;pointer-events:none;max-width:calc(100vw - 32px);
+         box-shadow:0 8px 24px var(--shadow);text-align:center}
+  .toast.on{opacity:1;transform:translate(-50%, 0)}
   .toast.on.linky{pointer-events:auto}
   .toast a, a.pl-link{color:var(--aqua);text-decoration:underline;text-underline-offset:2px}
 
@@ -577,7 +579,9 @@ const post = (path, data, method="POST") => api(path, {method,
 
 // html=true: msg is trusted markup (e.g. a plLink) — stays up longer and is clickable.
 function toast(msg, html=false){
-  const t=$("#toast");
+  const t=$("#toast"), bar=$("#player");
+  const overBar = bar.classList.contains("on") && !$("#np").classList.contains("on");
+  t.style.bottom = (overBar ? innerHeight - bar.getBoundingClientRect().top : 0) + 16 + "px";
   if(html) t.innerHTML = msg; else t.textContent = msg;
   t.classList.toggle("linky", html); t.classList.add("on");
   const long = Math.min(9000, 1500 + 45 * t.textContent.length);     // long messages stay up to be read
@@ -1198,7 +1202,8 @@ async function addTo(pid, payload){
   const r = await post(`/api/playlists/${pid}/tracks`, payload);
   const p = MINE.find(x=>x.id===pid);
   const link = plLink(pid, p ? p.name : "playlist");
-  toast(r.added ? `Added ${r.added} to ${link}` : `Already in ${link}`, true);
+  const n = r.added, many = (payload.rel_paths?.length || 0) > 1 || !!payload.folder;
+  toast(!n ? `Already in ${link}` : n === 1 && !many ? `Added to ${link}` : `Added ${n} song${n === 1 ? "" : "s"} to ${link}`, true);
   loadPlaylists();
 }
 
