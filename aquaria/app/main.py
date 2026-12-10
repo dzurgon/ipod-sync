@@ -665,11 +665,20 @@ def get_blurb(kind: str = Query(..., pattern="^(album|artist)$"), folder: str = 
         try:
             hit = blurbs.lookup(kind, album, artist)             # network, outside the lock
         except blurbs.Unavailable:
-            return blurbs.as_json(row) | {"kind": kind, "key": key, "unavailable": True}
+            return blurbs.as_json(row) | {"kind": kind, "key": key, "unavailable": True} | _artist_photo(kind, key)
         with write_lock:
             blurbs.store(conn, kind, key, hit)
         row = blurbs.cached(conn, kind, key)
-    return blurbs.as_json(row) | {"kind": kind, "key": key}
+    return blurbs.as_json(row) | {"kind": kind, "key": key} | _artist_photo(kind, key)
+
+
+def _artist_photo(kind: str, key: str) -> dict:
+    """The artist folder's photo (library path), for the card's picture."""
+    if kind != "artist":
+        return {}
+    r = conn.execute("SELECT image FROM artist_folders WHERE artist_key=? AND image IS NOT NULL "
+                     "ORDER BY rel_dir LIMIT 1", (key,)).fetchone()
+    return {"image": r["image"] if r else None}
 
 
 class HideBlurb(BaseModel):

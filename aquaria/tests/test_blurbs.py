@@ -28,7 +28,9 @@ def net(monkeypatch):
 
     class Calls(list):
         down = False
+        lastfm: dict = {}                       # artist (lower case) -> Last.fm bio HTML
     calls = Calls()
+    calls.lastfm = {}
 
     def fake(url, timeout=8):
         calls.append(url)
@@ -39,6 +41,12 @@ def net(monkeypatch):
             s = q["gsrsearch"].lower()
             pages = WRONG + [SOFTSCARS] if "softscars" in s else [YEULE] if "yeule" in s else []
             return {"query": {"pages": pages}}
+        if "audioscrobbler" in url and q.get("method") == "artist.getinfo":
+            name = q["artist"].lower()
+            if name not in calls.lastfm:
+                return {"error": 6, "message": "The artist you supplied could not be found"}
+            return {"artist": {"name": q["artist"], "url": f"https://www.last.fm/music/{q['artist']}",
+                               "bio": {"content": calls.lastfm[name]}}}
         return {}
     monkeypatch.setattr(blurbs, "_get_json", fake)
     return calls
@@ -61,6 +69,48 @@ def test_artist_and_misses(client, net):
     n = len(net)
     client.get("/api/blurb", params={"kind": "artist", "name": "The Nowhere Trio"})
     assert len(net) == n                                     # the miss is remembered too
+
+
+YEULE_BIO = ("yeule is the project of Nat Ćmiel, a Singaporean artist making glitchy dream pop and ambient "
+             'music since 2016. <a href="https://www.last.fm/music/yeule">Read more on Last.fm</a>')
+WIKI_YEULE = {"source": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Yeule"}
+LASTFM_YEULE = {"source": "Last.fm", "url": "https://www.last.fm/music/yeule"}
+
+
+@pytest.fixture
+def lastfm_key(monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "LASTFM_API_KEY", "test-key")
+
+
+def test_artist_is_lastfm_first_with_links_to_both(client, net, lastfm_key):
+    net.lastfm["yeule"] = YEULE_BIO
+    b = client.get("/api/blurb", params={"kind": "artist", "name": "yeule"}).json()
+    assert b["source"] == "Last.fm" and b["text"].startswith("yeule is the project of Nat")
+    assert b["links"] == [LASTFM_YEULE, WIKI_YEULE]
+    assert b["image"] == "0_ELECTRONIC/yeule/Artist.PNG"       # the artist folder's photo, for the card
+    assert client.get("/api/blurb", params={"kind": "artist", "name": "Pete Seeger"}).json()["image"] is None
+
+
+def test_artist_without_lastfm_bio_uses_wikipedia(client, net, lastfm_key):
+    net.lastfm["yeule"] = ("There are multiple artists with this name: 1) a Singaporean music project, "
+                           "2) a punk band from Leeds that put out one tape in 1994.")
+    b = client.get("/api/blurb", params={"kind": "artist", "name": "yeule"}).json()
+    assert b["source"] == "Wikipedia" and b["links"] == [LASTFM_YEULE, WIKI_YEULE]   # still linked
+    net.lastfm.clear()                                         # Last.fm doesn't know it at all
+    b = client.get("/api/blurb", params={"kind": "artist", "name": "yeule", "refresh": True}).json()
+    assert b["source"] == "Wikipedia" and b["links"] == [WIKI_YEULE]
+
+
+def test_artist_blurbs_from_before_links_are_looked_up_again(client, net, lastfm_key):
+    from app import main
+    assert client.get("/api/blurb", params={"kind": "artist", "name": "yeule"}).json()["source"] == "Wikipedia"
+    main.conn.execute("UPDATE blurbs SET links=NULL"); main.conn.commit()      # as an older Aquaria stored it
+    net.lastfm["yeule"] = YEULE_BIO
+    assert client.get("/api/blurb", params={"kind": "artist", "name": "yeule"}).json()["source"] == "Last.fm"
+    n = len(net)
+    client.get("/api/blurb", params={"kind": "artist", "name": "yeule"})
+    assert len(net) == n                                       # and cached again after that
 
 
 def test_source_down_is_not_cached(client, net):

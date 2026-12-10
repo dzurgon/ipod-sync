@@ -1,9 +1,10 @@
 """
-"About" blurbs for albums and artists, like Apple Music's: the intro of the album's (or
-artist's) English Wikipedia article, else its Last.fm wiki. Looked up the first time a page
-is opened, cached in `blurbs` (misses too, retried after MISS_DAYS), and only accepted when
-the article is clearly about *this* album by *this* artist — a wrong blurb is worse than none.
-The owner can hide a wrong one; it then stays hidden.
+"About" blurbs for albums and artists, like Apple Music's. Albums: the intro of the album's
+English Wikipedia article, else its Last.fm wiki. Artists: the Last.fm bio, else Wikipedia —
+and the card links to every page found, so both are a click away. Looked up the first time a
+page is opened, cached in `blurbs` (misses too, retried after MISS_DAYS), and Wikipedia is
+only accepted when the article is clearly about *this* album by *this* artist — a wrong blurb
+is worse than none. The owner can hide a wrong one; it then stays hidden.
 
 RYM has no API and forbids scraping, so it isn't a source.
 """
@@ -14,6 +15,7 @@ import html
 import json
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -116,39 +118,78 @@ def _lastfm_text(wiki: dict | None) -> str | None:
     return _trim(text) if len(text) > 80 else None
 
 
-def lastfm(kind: str, album: str, artist: str) -> dict | None:
+# A Last.fm bio for a name several acts share starts like this — it's about all of them.
+_AMBIGUOUS = re.compile(r"^\W*(there (are|is|were|have been) (at least )?(multiple|several|many|more than one|"
+                        r"two|three|four|five|\d+)\b|this (is a|page is a) disambiguation)", re.I)
+
+
+def lastfm_page(kind: str, album: str, artist: str) -> dict | None:
+    """The Last.fm page for this album / artist: {text (None if no usable wiki), url, title},
+    or None when Last.fm doesn't know it (or no API key is set)."""
     if not config.LASTFM_API_KEY or not artist:
         return None
     params = {"method": f"{kind}.getinfo", "artist": artist, "autocorrect": "1",
               "api_key": config.LASTFM_API_KEY, "format": "json"}
     if kind == "album":
         params["album"] = album
-    data = _get_json(f"{LASTFM_API}?{urllib.parse.urlencode(params)}").get(kind) or {}
-    text = _lastfm_text(data.get("wiki") if kind == "album" else data.get("bio"))
-    if not text:
+    try:
+        got = _get_json(f"{LASTFM_API}?{urllib.parse.urlencode(params)}")
+    except urllib.error.HTTPError as e:              # "not found" comes back as an HTTP error too
+        if e.code in (400, 404):
+            return None
+        raise
+    if got.get("error") in (11, 16, 29):              # offline / temporarily unavailable / rate limited
+        raise OSError(f"Last.fm error {got['error']}")
+    data = got.get(kind) or {}
+    if not data.get("url"):
         return None
-    return {"text": text, "source": "Last.fm", "url": data.get("url"), "title": data.get("name")}
+    text = _lastfm_text(data.get("wiki") if kind == "album" else data.get("bio"))
+    if text and _AMBIGUOUS.search(text):
+        text = None
+    return {"text": text, "source": "Last.fm", "url": data["url"], "title": data.get("name")}
+
+
+def lastfm(kind: str, album: str, artist: str) -> dict | None:
+    page = lastfm_page(kind, album, artist)
+    return page if page and page["text"] else None
 
 
 class Unavailable(Exception):
     """No blurb found, but a source failed (rate limit, offline) — don't remember it as a miss."""
 
 
+def _artist(artist: str) -> dict | None:
+    """Last.fm's bio first, else Wikipedia's intro — with links to both pages when both exist."""
+    pages, failed = [], False
+    for find in (lambda: lastfm_page("artist", "", artist), lambda: wikipedia_artist(artist)):
+        try:
+            if (p := find()):
+                pages.append(p)
+        except Exception:
+            failed = True                # a source being down shouldn't hide the other one
+    best = next((p for p in pages if p.get("text")), None)
+    if not best:
+        if failed:
+            raise Unavailable
+        return None
+    return best | {"links": [{"source": p["source"], "url": p["url"]} for p in pages if p.get("url")]}
+
+
 def lookup(kind: str, album: str, artist: str) -> dict | None:
     """Network lookup, no cache. kind: 'album' | 'artist'. Raises Unavailable when nothing was
     found and a source errored, so the caller can try again later instead of caching the miss."""
+    if kind == "artist":
+        return _artist(artist)
     album = clean_title(album)
-    tries = ([lambda: wikipedia_album(album, artist), lambda: lastfm("album", album, artist)] if kind == "album"
-             else [lambda: wikipedia_artist(artist), lambda: lastfm("artist", "", artist)])
     failed = False
-    for t in tries:
+    for t in (lambda: wikipedia_album(album, artist), lambda: lastfm("album", album, artist)):
         try:
             hit = t()
         except Exception:
-            failed = True                # a source being down shouldn't hide the other one
+            failed = True
             continue
         if hit:
-            return hit
+            return hit | {"links": [{"source": hit["source"], "url": hit["url"]}] if hit.get("url") else []}
     if failed:
         raise Unavailable
     return None
@@ -163,18 +204,24 @@ def cached(conn, kind: str, key: str):
 def fresh(row) -> bool:
     if row is None:
         return False
-    return row["text"] is not None or row["hidden"] or time.time() - row["fetched_at"] < MISS_DAYS * 86400
+    if row["hidden"]:
+        return True
+    if row["kind"] == "artist" and row["links"] is None:
+        return False                     # looked up before artists went Last.fm-first with links
+    return row["text"] is not None or time.time() - row["fetched_at"] < MISS_DAYS * 86400
 
 
 def store(conn, kind: str, key: str, hit: dict | None) -> None:
-    conn.execute("INSERT OR REPLACE INTO blurbs(kind, key, text, source, url, title, hidden, fetched_at) "
-                 "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+    conn.execute("INSERT OR REPLACE INTO blurbs(kind, key, text, source, url, title, links, hidden, fetched_at) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
                  (kind, key, hit and hit["text"], hit and hit["source"], hit and hit["url"],
-                  hit and hit["title"], time.time()))
+                  hit and hit["title"], json.dumps((hit or {}).get("links") or []), time.time()))
     conn.commit()
 
 
 def as_json(row) -> dict:
     if row is None or row["hidden"] or row["text"] is None:
         return {"text": None, "hidden": bool(row and row["hidden"])}
-    return {"text": row["text"], "source": row["source"], "url": row["url"], "title": row["title"]}
+    links = json.loads(row["links"]) if row["links"] else (
+        [{"source": row["source"], "url": row["url"]}] if row["url"] else [])
+    return {"text": row["text"], "source": row["source"], "url": row["url"], "title": row["title"], "links": links}

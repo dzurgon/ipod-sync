@@ -230,6 +230,9 @@ MIGRATIONS = {
         "last_status": "TEXT",
         "audiobook_tags": "TEXT NOT NULL DEFAULT '[]'",  # [[artist, album]] of the BookLog audiobooks it carries
     },
+    "blurbs": {
+        "links": "TEXT",                        # JSON [{source, url}]: every page found (Last.fm, Wikipedia); NULL = before links
+    },
 }
 
 

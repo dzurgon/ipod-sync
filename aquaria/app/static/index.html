@@ -382,6 +382,21 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .about.collapsed .about-t,.about.collapsed .about-f{display:none}
   .about.collapsed:hover{background:var(--glass-strong)}
   .about .about-h:focus-visible{outline:2px solid var(--aqua);outline-offset:3px;border-radius:6px}
+  /* Artist cards: every source page in the top-right corner; Now Playing's adds the photo */
+  .about{position:relative}
+  .about-links{position:absolute;top:13px;right:16px;display:flex;gap:12px;font-size:11px;letter-spacing:.3px}
+  .about-links a{color:var(--aqua-dim);text-decoration:none}
+  .about-links a:hover{color:var(--aqua);text-decoration:underline}
+  .about:not(.collapsed):has(.about-links) .about-h{padding-right:170px}
+  .about-img{float:left;width:84px;height:84px;border-radius:50%;object-fit:cover;margin:2px 14px 6px 0;
+             border:1px solid var(--line);background:var(--thumb-bg)}
+  .about-t::after{content:"";display:block;clear:both}
+  .about.collapsed .about-links{display:none}
+  .np .np-about{grid-column:1/-1;max-width:none;margin:8px 0 0}
+  @media (max-width:600px){
+    .about-links{position:static;margin:-2px 0 8px}
+    .about:not(.collapsed):has(.about-links) .about-h{padding-right:0}
+    .about-img{width:64px;height:64px} }
   /* Files: the folder you're in, editable in place */
   .crumb a.here{color:var(--ink);font-weight:600;border-bottom:1px dashed var(--line)}
   .crumb a.here:hover{color:var(--aqua);text-decoration:none}
@@ -452,6 +467,7 @@ DAY_MQ.addEventListener("change", () => applyTheme());
       <div class="vol">🔈<input id="npVol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">🔊</div>
     </div>
     <div class="queue"><h3>Up next</h3><div class="list" id="npQueue"></div></div>
+    <div class="about np-about" id="npAbout" hidden></div>
   </div>
 </div>
 
@@ -728,6 +744,7 @@ function renderNow(){
       artwork: [{src: new URL(artFor(t), location.href).href, sizes: "512x512"}]});
   }
   renderQueue(); renderPlayState();
+  if($("#np").classList.contains("on")) npAbout(t);
 }
 function renderPlayState(){
   const on = OWNER && loaded() ? !$("#audio").paused : liveElsewhere();
@@ -1271,8 +1288,10 @@ function aboutCollapsible(card, open=false){
 
 // Blurbs barely change, so the browser keeps what it has seen (BLURB_DAYS) and draws it
 // straight away — no blank card while the server answers. Hide / Refresh update it.
-const BLURB_DAYS = 14, BLURBS = new Map();
-const blurbKey = (kind, params) => "aquaria.blurb." + kind + "|" + (params.folder ?? params.name ?? "");
+// ("blurb2": artists became Last.fm-first with links to every source — forget older copies.)
+const BLURB_DAYS = 14, BLURBS = new Map(), BLURB_PREFIX = "aquaria.blurb2.";
+try { Object.keys(localStorage).filter(k=>k.startsWith("aquaria.blurb.")).forEach(k=>localStorage.removeItem(k)); } catch(_){}
+const blurbKey = (kind, params) => BLURB_PREFIX + kind + "|" + (params.folder ?? params.name ?? "");
 function blurbCached(k){
   if(BLURBS.has(k)) return BLURBS.get(k);
   try {
@@ -1286,29 +1305,43 @@ function blurbRemember(k, b){
   try { localStorage.setItem(k, JSON.stringify({at: Date.now(), b})); } catch(_){}
 }
 
-function loadAbout(kind, params, nav){
+// where: the card — #about under an album / artist header, #npAbout at the foot of Now
+// Playing. nav: the page's NAV token, or a function saying the card still shows this subject.
+function loadAbout(kind, params, nav, where="#about"){
+  const live = typeof nav === "function" ? nav : () => nav === NAV;
   const k = blurbKey(kind, params), have = blurbCached(k);
-  if(have) return drawAbout(kind, params, have, nav);
+  if(have) return drawAbout(kind, params, have, live, where);
   api(`/api/blurb?kind=${kind}&` + new URLSearchParams(params)).then(b=>{
     if(!b.unavailable) blurbRemember(k, b);          // a source hiccup isn't worth keeping
-    if(nav === NAV) drawAbout(kind, params, b, nav);
+    if(live()) drawAbout(kind, params, b, live, where);
   }).catch(()=>{});
 }
 
-function drawAbout(kind, params, b, nav){
-  const box = $("#about"); if(!box || !box.isConnected) return;
-  const owner = ME?.owner, k = blurbKey(kind, params);
+// Artist cards link every page found (Last.fm, Wikipedia) from their top-right corner.
+function aboutLinks(b){
+  const ls = b.links?.length ? b.links : b.url ? [{source: b.source, url: b.url}] : [];
+  return ls.length ? `<span class="about-links">${ls.map(l=>
+    `<a href="${esc(l.url)}" target="_blank" rel="noopener" title="${esc(l.source)} page">${esc(l.source)} ↗</a>`).join("")}</span>` : "";
+}
+
+function drawAbout(kind, params, b, live, where="#about"){
+  const box = $(where); if(!box || !box.isConnected) return;
+  const owner = ME?.owner, k = blurbKey(kind, params), artist = kind === "artist";
   if(!b.text){
     box.hidden = !(owner && b.hidden);
-    box.innerHTML = owner && b.hidden ? `<div class="sub" style="margin:0">About text hidden ·
+    box.innerHTML = owner && b.hidden ? `<div class="sub" style="margin:0">About ${artist ? esc(params.name) : "this album"} hidden ·
       <a href="#" data-ab="refresh">look it up again</a></div>` : "";
   } else {
     const paras = b.text.split(/\n+/).map(p=>`<p>${esc(p)}</p>`).join("");
+    const photo = where !== "#about" && b.image     // the artist page has its photo in the header already
+      ? `<img class="about-img" src="${imgUrl(b.image)}" alt="" onerror="this.remove()">` : "";
     box.hidden = false;
-    box.innerHTML = `<div class="about-h">About ${kind === "album" ? "this album" : esc(params.name)}</div>
-      <div class="about-t clamp">${paras}</div>
+    box.innerHTML = `<div class="about-h">About ${artist ? esc(params.name) : "this album"}</div>
+      ${artist ? aboutLinks(b) : ""}
+      <div class="about-t clamp">${photo}${paras}</div>
       <div class="about-f"><a href="#" data-ab="more">More</a>
-        <span>From <a href="${esc(b.url || "#")}" target="_blank" rel="noopener">${esc(b.source)}${b.title ? ` · ${esc(b.title)}` : ""}</a></span>
+        <span>From ${artist ? esc(b.source)
+          : `<a href="${esc(b.url || "#")}" target="_blank" rel="noopener">${esc(b.source)}${b.title ? ` · ${esc(b.title)}` : ""}</a>`}</span>
         ${owner ? `<span class="about-own"><a href="#" data-ab="hide" title="Hide this text — it's about something else">Not this ${kind}?</a>
           · <a href="#" data-ab="refresh" title="Look it up again">↻ Refresh</a></span>` : ""}</div>`;
     const t = box.querySelector(".about-t"), more = box.querySelector('[data-ab="more"]');
@@ -1323,12 +1356,25 @@ function drawAbout(kind, params, b, nav){
   if(!b.text) box.classList.remove("collapsed");
   box.querySelector('[data-ab="hide"]')?.addEventListener("click", async e=>{
     e.preventDefault(); await post("/api/blurb/hide", {kind: b.kind, key: b.key});
-    const h = {...b, text: null, hidden: true}; blurbRemember(k, h); toast("Hidden"); drawAbout(kind, params, h, nav); });
+    const h = {...b, text: null, hidden: true}; blurbRemember(k, h); toast("Hidden"); drawAbout(kind, params, h, live, where); });
   box.querySelector('[data-ab="refresh"]')?.addEventListener("click", async e=>{
     e.preventDefault(); e.target.textContent = "Looking…";
     const r = await api(`/api/blurb?kind=${kind}&refresh=1&` + new URLSearchParams(params)).catch(()=>null);
     if(r && !r.unavailable) blurbRemember(k, r);
-    if(nav === NAV) drawAbout(kind, params, r || b, nav); });
+    if(live()) drawAbout(kind, params, r || b, live, where); });
+}
+
+// Now Playing ends with a card about the song's artist, with their photo; scroll down to it.
+// Looked up only while Now Playing is open, and again only when the artist changes.
+let NPABOUT = null;
+function npAbout(t){
+  const box = $("#npAbout"), name = (t?.artist || "").trim();
+  if(name === NPABOUT) return;
+  NPABOUT = name;
+  box.hidden = true; box.innerHTML = "";
+  if(!name || /^various( artists)?$/i.test(name)) return;
+  if(box.dataset.open === undefined) box.dataset.open = "1";    // first lines showing, not a pill
+  loadAbout("artist", {name}, () => NPABOUT === name, "#npAbout");
 }
 
 // ── Library ─────────────────────────────────────────────────────────────────
