@@ -182,6 +182,8 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   @media (max-width:900px){ .list.tracks{max-width:none} }
   .row small{color:var(--ink-dim)}
   .row.playing{background:rgba(111,242,228,.16)}
+  .row.playing .main{font-weight:700;color:var(--aqua-dim)}
+  .row.playing .main small{font-weight:400}
   .row.missing{opacity:.5}
   .pl-thumb{width:34px;height:34px;border-radius:7px;flex-shrink:0;background:var(--thumb-bg);border:1px solid var(--line);
             display:inline-flex;align-items:center;justify-content:center;font-size:16px;overflow:hidden;vertical-align:middle;margin-right:8px}
@@ -751,8 +753,6 @@ function playAt(pos, convert=false){
   a.src = srcFor(t, convert);
   a.play().catch(()=>{});                       // failures arrive as the "error" event
   $("#player").classList.add("on"); document.body.classList.add("playing");
-  document.querySelectorAll(".row.playing").forEach(r=>r.classList.remove("playing"));
-  document.querySelectorAll(`.row[data-rel="${CSS.escape(t.rel_path)}"]`).forEach(r=>r.classList.add("playing"));
   renderNow(); savePlayer(true);
 }
 function next(auto=false){
@@ -806,8 +806,18 @@ const clock = s => !isFinite(s) || s < 0 ? "–:––" : `${Math.floor(s / 60)}
 function artImg(t, cls=""){
   return `<img class="${cls}" src="${artFor(t)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'ph',innerHTML:I('disc','thin')}))">`;
 }
+// The song playing now (in this tab or another) stands out wherever it's listed: album, playlist,
+// search, files. Marked on every song change and whenever a page is drawn.
+function markPlaying(){
+  const rel = current()?.rel_path;
+  document.querySelectorAll(".row.playing").forEach(r=>{ if(r.dataset.rel !== rel) r.classList.remove("playing"); });
+  if(rel) document.querySelectorAll(`.row[data-rel="${CSS.escape(rel)}"]`).forEach(r=>r.classList.add("playing"));
+}
+new MutationObserver(markPlaying).observe($("#panel"), {childList: true, subtree: true});
+
 function renderNow(){
   const t = current(); if(!t) return;
+  markPlaying();
   $("#pArt").outerHTML = `<span id="pArt">${artImg(t)}</span>`;
   $("#pTitle").textContent = t.title;
   $("#pWho").textContent = [t.artist, t.album].filter(Boolean).join(" · ");
@@ -2857,8 +2867,6 @@ async function renderSearch(){
         <div class="acts">${add("t", i)}
           <button class="btn icon" data-smenu="${i}" title="Play next, add to queue or a playlist">${I("more")}</button></div>
       </div>`).join("")}</div>`);
-  const playing = current();
-  if(playing) document.querySelectorAll(`.row[data-rel="${CSS.escape(playing.rel_path)}"]`).forEach(r=>r.classList.add("playing"));
   wireSearch();
 }
 function wireSearch(){
