@@ -123,6 +123,14 @@ _AMBIGUOUS = re.compile(r"^\W*(there (are|is|were|have been) (at least )?(multip
                         r"two|three|four|five|\d+)\b|this (is a|page is a) disambiguation)", re.I)
 
 
+def _lastfm_guess(kind: str, album: str, artist: str) -> dict:
+    """Last.fm's page address, built from the name (its pages live at /music/<artist>[/<album>])."""
+    url = "https://www.last.fm/music/" + urllib.parse.quote_plus(artist)
+    if kind == "album":
+        url += "/" + urllib.parse.quote_plus(album)
+    return {"text": None, "source": "Last.fm", "url": url, "title": album if kind == "album" else artist}
+
+
 def lastfm_page(kind: str, album: str, artist: str) -> dict | None:
     """The Last.fm page for this album / artist: {text (None if no usable wiki), url, title},
     or None when Last.fm doesn't know it (or no API key is set)."""
@@ -137,6 +145,8 @@ def lastfm_page(kind: str, album: str, artist: str) -> dict | None:
     except urllib.error.HTTPError as e:              # "not found" comes back as an HTTP error too
         if e.code in (400, 404):
             return None
+        if e.code == 403:                            # the key can't read (Last.fm now wants Pro, error 33):
+            return _lastfm_guess(kind, album, artist)  # no text, but the page is still worth a link
         raise
     if got.get("error") in (11, 16, 29):              # offline / temporarily unavailable / rate limited
         raise OSError(f"Last.fm error {got['error']}")

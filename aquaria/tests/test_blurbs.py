@@ -1,6 +1,7 @@
 """About blurbs: only the right article is accepted, results (and misses) are cached,
 a source being down isn't cached as a miss, and the owner can hide / refresh."""
 
+import urllib.error
 import urllib.parse
 
 import pytest
@@ -29,6 +30,7 @@ def net(monkeypatch):
     class Calls(list):
         down = False
         lastfm: dict = {}                       # artist (lower case) -> Last.fm bio HTML
+        pro_only = False                        # Last.fm refuses the key: 403, error 33 "Pro Required"
     calls = Calls()
     calls.lastfm = {}
 
@@ -41,6 +43,8 @@ def net(monkeypatch):
             s = q["gsrsearch"].lower()
             pages = WRONG + [SOFTSCARS] if "softscars" in s else [YEULE] if "yeule" in s else []
             return {"query": {"pages": pages}}
+        if "audioscrobbler" in url and calls.pro_only:
+            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
         if "audioscrobbler" in url and q.get("method") == "artist.getinfo":
             name = q["artist"].lower()
             if name not in calls.lastfm:
@@ -148,3 +152,16 @@ def test_matching_rules():
                                 'released by Ninja Tune in 2023 to wide acclaim. <a href="x">Read more on Last.fm</a>. '
                                 "User-contributed text is available under the Creative Commons"}) == (
         "A record by yeule, about bodies and the internet, released by Ninja Tune in 2023 to wide acclaim.")
+
+
+def test_lastfm_refusing_the_key_still_links_its_page(client, net, lastfm_key):
+    net.pro_only = True
+    b = client.get("/api/blurb", params={"kind": "artist", "name": "Dave Brubeck"}).json()
+    assert b["text"] is None                                   # no Wikipedia page in the fake net
+    n = len(net)
+    client.get("/api/blurb", params={"kind": "artist", "name": "Dave Brubeck"})
+    assert len(net) == n                                       # a refusal is a miss, not an outage
+    b = client.get("/api/blurb", params={"kind": "artist", "name": "yeule"}).json()
+    assert b["source"] == "Wikipedia" and b["text"].startswith("Yeule is the musical project")
+    assert b["links"] == [{"source": "Last.fm", "url": "https://www.last.fm/music/yeule"}, WIKI_YEULE]
+    assert client.get("/api/blurb", params={"kind": "album", "folder": ALBUM}).json()["source"] == "Wikipedia"

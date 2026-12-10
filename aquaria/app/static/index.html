@@ -1289,8 +1289,8 @@ function aboutCollapsible(card, open=false){
 // Blurbs barely change, so the browser keeps what it has seen (BLURB_DAYS) and draws it
 // straight away — no blank card while the server answers. Hide / Refresh update it.
 // ("blurb2": artists became Last.fm-first with links to every source — forget older copies.)
-const BLURB_DAYS = 14, BLURBS = new Map(), BLURB_PREFIX = "aquaria.blurb2.";
-try { Object.keys(localStorage).filter(k=>k.startsWith("aquaria.blurb.")).forEach(k=>localStorage.removeItem(k)); } catch(_){}
+const BLURB_DAYS = 14, BLURBS = new Map(), BLURB_PREFIX = "aquaria.blurb3.";
+try { Object.keys(localStorage).filter(k=>/^aquaria\.blurb2?\./.test(k)).forEach(k=>localStorage.removeItem(k)); } catch(_){}
 const blurbKey = (kind, params) => BLURB_PREFIX + kind + "|" + (params.folder ?? params.name ?? "");
 function blurbCached(k){
   if(BLURBS.has(k)) return BLURBS.get(k);
