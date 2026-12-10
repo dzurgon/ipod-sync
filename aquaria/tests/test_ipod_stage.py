@@ -70,3 +70,34 @@ def test_dry_run_reports_and_changes_nothing(tmp_path, capsys):
     assert "SUMMARY renamed=1 copied=2 replaced=0 deleted=1 incomplete=1" in out
     assert "1200" not in out or "Incomplete on the iPod" in out
     assert sorted(p.relative_to(ipod).as_posix() for p in ipod.rglob("*")) == before     # untouched
+
+
+def test_a_manifest_stands_in_for_the_stage_tree(tmp_path, capsys):
+    """Syncing from another computer (mac/ipod-helper): the stage tree stays on the server, and
+    relocate / preview work from its manifest just as from the tree itself."""
+    import json
+    def put(root, rel, size, mtime=1_700_000_000):
+        p = root / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"a" * size); os.utime(p, (mtime, mtime))
+    stage = tmp_path / "stage"
+    put(stage, "0_KWUR/Cat Power/Jukebox/01 - New York.flac", 10)
+    put(stage, "0_KWUR/DJ Rashad/Double Cup/01 - Feelin.mp3", 1000)
+    put(stage, "0_KWUR/Coldcut/Let Us Play/01 - Return.mp3", 3000)
+
+    def ipod(name):
+        root = tmp_path / name
+        put(root, "0_KWUR/cat power/jukebox/01 - New York.flac", 10)
+        put(root, "0_KWUR/Double Cup_DJ Rashad/01 - Feelin.mp3", 1000)
+        return root
+    assert host.cmd_manifest(NS(stage=str(stage))) == 0
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(capsys.readouterr().out)
+    assert json.loads(manifest.read_text())["0_KWUR/Coldcut/Let Us Play/01 - Return.mp3"][0] == 3000
+
+    host.cmd_preview(NS(stage=str(stage), dest=str(ipod("a"))))
+    from_tree = capsys.readouterr().out
+    host.cmd_preview(NS(manifest=str(manifest), dest=str(ipod("b"))))
+    assert capsys.readouterr().out == from_tree and "SUMMARY renamed=3 copied=1 replaced=0 deleted=0" in from_tree
+
+    host.cmd_relocate(NS(manifest=str(manifest), dest=str(tmp_path / "b")))
+    names = sorted(p.relative_to(tmp_path / "b").as_posix() for p in (tmp_path / "b").rglob("*") if p.is_file())
+    assert names == ["0_KWUR/Cat Power/Jukebox/01 - New York.flac", "0_KWUR/DJ Rashad/Double Cup/01 - Feelin.mp3"]

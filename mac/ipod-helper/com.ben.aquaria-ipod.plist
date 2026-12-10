@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.ben.aquaria-ipod.plist — runs aquaria-ipod-sync.sh whenever a volume mounts, so plugging
+  the iPod into this Mac syncs it (the script ignores every other disk).
+  Installed by mac/ipod-helper/install.sh, which fills in __HOME__.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ben.aquaria-ipod</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__HOME__/Library/Application Support/aquaria-ipod/aquaria-ipod-sync.sh</string>
+    </array>
+
+    <key>StartOnMount</key>
+    <true/>
+
+    <!-- the "forget this iPod once it's unplugged" watcher outlives the script -->
+    <key>AbandonProcessGroup</key>
+    <true/>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/aquaria-ipod/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/aquaria-ipod/launchd.log</string>
+</dict>
+</plist>

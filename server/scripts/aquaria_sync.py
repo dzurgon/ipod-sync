@@ -17,7 +17,10 @@ environment (ipod-sync.sh sources /etc/ipod-sync/aquaria.env). Subcommands:
                                       we pushed); each original is kept as <name>.imported
   relocate  --stage DIR --dest DIR    before the music rsync: files that only moved or were
                                       renamed on the server (same size + mtime) are renamed on
-                                      the iPod instead of deleted and copied again
+                                      the iPod instead of deleted and copied again. --manifest
+                                      FILE in place of --stage: the stage tree as `manifest` wrote
+                                      it (syncing from another computer, mac/ipod-helper)
+  manifest  --stage DIR               print the stage tree as JSON {path: [size, mtime]}
   prune     --mount M --pushed FILE   delete playlists we pushed before that left the plan,
                                       and covers (<name>.jpg) we no longer push
                                       (never touches playlists made on the iPod)
@@ -231,16 +234,44 @@ def _tree(root: Path, follow: bool) -> dict[str, tuple[int, float]]:
     return out
 
 
+def _want(a):
+    """The plan's files {rel path: (size, mtime)} and a lister for its folders (rel path → {name:
+    is a folder}): from the stage tree, or from --manifest, the server's JSON of it (a sync run
+    from another computer, where the stage tree is on the server)."""
+    if getattr(a, "manifest", None):
+        want = {k: tuple(v) for k, v in json.loads(Path(a.manifest).read_text()).items()}
+        kids: dict[str, dict[str, bool]] = {}
+        for k in want:
+            parts = k.split("/")
+            for i in range(len(parts)):
+                kids.setdefault("/".join(parts[:i]), {})[parts[i]] = i < len(parts) - 1
+        return want, lambda rel: kids.get(rel, {})
+    stage = Path(a.stage)
+
+    def ls(rel: str) -> dict[str, bool]:
+        try:
+            return {c.name: c.is_dir() for c in (stage / rel).iterdir()}
+        except OSError:
+            return {}
+    return _tree(stage, follow=True), ls
+
+
+def cmd_manifest(a) -> int:
+    """The stage tree as JSON {rel path: [size, mtime]}, for relocate / preview --manifest."""
+    print(json.dumps(_tree(Path(a.stage), follow=True)))
+    return 0
+
+
 def cmd_relocate(a) -> int:
     """Rename files already on the iPod whose server copy moved, so rsync doesn't delete
     and recopy them. rsync keeps mtimes, so a moved file has the same size and mtime (to
     FAT's 2 s) at its new path. Only unambiguous matches move; nothing is overwritten."""
-    stage, dest = Path(a.stage), Path(a.dest)
+    dest = Path(a.dest)
     dry = getattr(a, "dry_run", False)
     if not dest.is_dir():
         return 0
-    want = _tree(stage, follow=True)
-    recased = _fix_case(stage, dest, dry)
+    want, ls = _want(a)
+    recased = _fix_case(ls, dest, dry)
     have = _tree(dest, follow=False)
     if dry and recased:                      # pretend the case fixes happened
         have = {recased.get(k, k): v for k, v in have.items()}
@@ -287,18 +318,20 @@ def cmd_relocate(a) -> int:
 MOVES: list[tuple[str, str]] = []           # dry run: the renames relocate would make
 
 
-def _fix_case(stage: Path, dest: Path, dry: bool) -> dict[str, str]:
+def _fix_case(ls, dest: Path, dry: bool) -> dict[str, str]:
     """Folders / files whose name changed only in capitalisation. FAT treats them as the same
     name, so rsync --delete would remove the old one and copy it all again; rename it in
     place instead (through a temporary name, as FAT needs). Returns {old path: new path}."""
     out: dict[str, str] = {}
 
-    def walk(s: Path, d: Path, rel: str):
+    def walk(srel: str, d: Path):
+        entries = ls(srel)                           # the stage folder's {name: is a folder}
+        wanted = {n.casefold(): n for n in entries}
         try:
-            wanted = {c.name.casefold(): c.name for c in s.iterdir()}
             here = [c for c in d.iterdir()]
         except OSError:
             return
+        rel = srel + "/" if srel else ""
         for c in here:
             want = wanted.get(c.name.casefold())
             if want is None:
@@ -322,9 +355,9 @@ def _fix_case(stage: Path, dest: Path, dry: bool) -> dict[str, str]:
                 else:
                     out[old_rel] = new_rel
             nd = d / (c.name if dry else want)
-            if (s / want).is_dir() and nd.is_dir():
-                walk(s / want, nd, f"{rel}{want}/")
-    walk(stage, dest, "")
+            if entries[want] and nd.is_dir():
+                walk(f"{rel}{want}", nd)
+    walk("", dest)
     if out and not dry:
         print(f"  Fixed the capitalisation of {len(out)} file(s) on the iPod (renamed, not recopied).")
     return out
@@ -334,11 +367,11 @@ def cmd_preview(a) -> int:
     """Dry run: what a sync would do to the iPod — renames, copies, replacements (files that
     differ: changed on the server, or incomplete on the iPod) and deletions — per album.
     Nothing on the iPod is changed."""
-    stage, dest = Path(a.stage), Path(a.dest)
+    dest = Path(a.dest)
     a.dry_run = True
     MOVES.clear()
     cmd_relocate(a)
-    want = _tree(stage, follow=True)
+    want, _ = _want(a)
     have = _tree(dest, follow=False) if dest.is_dir() else {}
     moved_from = {o for o, _ in MOVES}
     for o, n in MOVES:                        # apply the simulated renames
@@ -827,13 +860,16 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("identify"); p.add_argument("--mount", required=True); p.add_argument("--devname", default="")
-    p = sub.add_parser("relocate"); p.add_argument("--stage", required=True); p.add_argument("--dest", required=True)
-    p.add_argument("--dry-run", action="store_true")
-    p = sub.add_parser("preview"); p.add_argument("--stage", required=True); p.add_argument("--dest", required=True)
+    for name in ("relocate", "preview"):
+        p = sub.add_parser(name); p.add_argument("--dest", required=True)
+        g = p.add_mutually_exclusive_group(required=True)
+        g.add_argument("--stage"); g.add_argument("--manifest")
+    sub.choices["relocate"].add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("manifest"); p.add_argument("--stage", required=True)
     p = sub.add_parser("plays"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
     p = sub.add_parser("seen"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
     p = sub.add_parser("pull"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
-    p = sub.add_parser("stage"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
+    p = sub.add_parser("stage"); p.add_argument("--mount", default=""); p.add_argument("--sig", required=True)
     p.add_argument("--music-root", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("prune"); p.add_argument("--mount", required=True); p.add_argument("--pushed", required=True)
     p = sub.add_parser("rockbox-db"); p.add_argument("--mount", required=True)
@@ -843,7 +879,7 @@ def main() -> int:
     a = ap.parse_args()
     try:
         return {"identify": cmd_identify, "seen": cmd_seen, "pull": cmd_pull, "stage": cmd_stage,
-                "prune": cmd_prune, "relocate": cmd_relocate, "preview": cmd_preview, "plays": cmd_plays,
+                "prune": cmd_prune, "relocate": cmd_relocate, "preview": cmd_preview, "manifest": cmd_manifest, "plays": cmd_plays,
                 "rockbox-db": cmd_rockbox_db, "report": cmd_report}[a.cmd](a)
     except Unreachable as e:
         print(f"Aquaria error: {e}", file=sys.stderr)

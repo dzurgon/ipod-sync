@@ -96,7 +96,8 @@ ipod-sync/
 ├── mac/
 │   ├── torrent-finish.sh             qBittorrent post-download hook (torrent path)
 │   ├── cd-sync.sh                    CD path: debounced rsync/ssh push + POST /events
-│   └── com.ben.cd-sync.plist         launchd WatchPaths agent for cd-sync.sh
+│   ├── com.ben.cd-sync.plist         launchd WatchPaths agent for cd-sync.sh
+│   └── ipod-helper/                  sync the iPod plugged into this Mac, from anywhere (below)
 │
 └── docs/
     ├── setup.md                      step-by-step install guide
@@ -167,6 +168,24 @@ pip3 install fastapi uvicorn jinja2 python-multipart
 - [Nextcloud desktop client](https://nextcloud.com/install/#install-clients)
 - [qBittorrent](https://www.qbittorrent.org/)
 
+### Syncing the iPod from a Mac (away from the server)
+
+Plug the iPod into a Mac and it syncs exactly as it would plugged into the server: the server
+builds its Aquaria plan (`server/scripts/remote-sync.sh`), the Mac copies it over SSH through
+Tailscale, then ejects it ("safe to unplug" in a notification and on My iPod). The iPod must
+have synced on the server once before. Install on the Mac:
+
+```bash
+brew install rsync                      # macOS's own rsync can't do this sync
+bash mac/ipod-helper/install.sh         # launchd agent; --remove to uninstall
+```
+
+The server needs `remote-sync.sh` (`sudo bash server/scripts/install-host.sh`), and the Mac an
+SSH alias for it that logs in without a prompt (`nuc2go` by default; change it with
+`AQUARIA_IPOD_HOST=` in `~/Library/Application Support/aquaria-ipod/config.env`).
+`~/Library/Application Support/aquaria-ipod/aquaria-ipod-sync.sh --preview` shows what a sync
+would change without changing anything.
+
 ### Accounts
 - [Last.fm API key](https://www.last.fm/api/account/create) (free)
 
@@ -230,6 +249,7 @@ The Last.fm session key is stored in `~/.config/ipod-sync/lastfm-session` (mode 
 | Playlist manager | `journalctl -u playlist-manager` |
 | Mac CD sync | `~/Library/Logs/ipod-sync/cd-sync.log` |
 | Mac torrent hook | `~/Library/Logs/ipod-sync/torrent-finish.log` |
+| Mac iPod helper | `~/Library/Logs/aquaria-ipod/ipod-sync-YYYYMMDD-HHMMSS.log` |
 
 ---
 
