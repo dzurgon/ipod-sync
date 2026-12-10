@@ -519,9 +519,9 @@ def host_liked(sig: str, body: LikedChanges):
             playlists.set_liked(state.conn, config.PLAYLIST_DIR, ip["user_id"], rel, False)
         if added or removed:
             pid = playlists.liked_playlist(state.conn, config.PLAYLIST_DIR, ip["user_id"])
-            what = " and ".join(x for x in (f"♥ {len(added)} song{'s' * (len(added) != 1)}" if added else "",
-                                            f"removed {len(removed)}" if removed else "") if x)
-            _activity(ip["user_id"], ip["id"], "playlist", f"{what} in Liked on {ip['name']}",
+            what = " and ".join(x for x in (f"{len(added)} song{'s' * (len(added) != 1)} added" if added else "",
+                                            f"{len(removed)} removed" if removed else "") if x)
+            _activity(ip["user_id"], ip["id"], "playlist", f"Liked on {ip['name']}: {what}",
                       {"playlist_id": pid, "playlist": "Liked"})
             state.conn.commit()
     return {"added": len(added), "removed": len(removed)}

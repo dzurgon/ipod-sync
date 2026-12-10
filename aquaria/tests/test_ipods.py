@@ -350,5 +350,5 @@ def test_liked_goes_to_the_ipod_and_hearts_come_back(client, tmp_path, monkeypat
     (ipod / "Playlists" / "Liked.m3u").write_text(f"#EXTM3U\n/<HDD0>/FLAC/{b}\n")
     assert sync() == [f"/FLAC/{b}"]
     assert client.get("/api/liked").json()["rel_paths"] == [b]              # the web player's ♥
-    assert any("in Liked on" in x["message"] for x in client.get("/api/activity").json()["activity"])
+    assert any(x["message"].startswith("Liked on ") for x in client.get("/api/activity").json()["activity"])
     assert sync() == [f"/FLAC/{b}"]                                         # settled: nothing more changes
