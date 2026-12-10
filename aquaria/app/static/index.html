@@ -259,6 +259,15 @@ DAY_MQ.addEventListener("change", () => applyTheme());
            box-shadow:0 24px 60px var(--shadow);display:flex;align-items:center;justify-content:center;font-size:90px}
   .np .art img{width:100%;height:100%;object-fit:cover}
   .np h2{font-size:26px;margin:18px 0 4px}
+  .np .np-title{display:flex;align-items:center;gap:10px}
+  .np .np-title h2{flex:1;min-width:0}
+  .np .np-title .heart{margin-top:14px;width:44px;height:44px;font-size:24px}
+  .pbtn.heart{flex-shrink:0;font-size:20px}
+  .ico{width:1em;height:1em;vertical-align:-.15em;fill:none;stroke:currentColor;stroke-width:2;
+       stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+  .pbtn.heart[aria-pressed="true"]{border-color:transparent;color:var(--aqua);opacity:1}
+  .pbtn.heart.beat{animation:heartbeat .28s ease-out}
+  @keyframes heartbeat{50%{transform:scale(1.3)}}
   .np .who{font-size:15px;color:var(--ink-dim)}
   .np .who a{color:var(--ink);text-decoration:none} .np .who a:hover{text-decoration:underline}
   .np .seek{width:100%;margin:22px 0 4px;accent-color:var(--aqua)}
@@ -433,9 +442,10 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   <div class="bar-prog" id="pSeek" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="pProg"></i></div>
   <button class="np-open" id="npOpen" title="Now Playing"><span class="ph" id="pArt">💿</span>
     <span class="txt"><b id="pTitle"></b><small id="pWho"></small></span></button>
+  <button class="pbtn heart" id="pLike" title="Add to Liked" aria-pressed="false" hidden>♡</button>
   <span class="time" id="pTime"></span>
   <div class="pctl">
-    <button class="pbtn opt" id="pShuf" title="Shuffle" aria-pressed="false">🔀</button>
+    <button class="pbtn opt" id="pShuf" title="Shuffle" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 4.8c1.1 1.6 2.3 2.6 4.3 2.6H21"/><path d="M3 17h3.5c1.5 0 2.5-.6 3.4-1.6"/><path d="M14.1 8.6c.9-1 1.9-1.6 3.4-1.6H21"/><path d="m18 4 3 3-3 3"/><path d="m18 14 3 3-3 3"/></svg></button>
     <button class="pbtn" id="pPrev" title="Previous">⏮</button>
     <button class="pbtn big" id="pPlay" title="Play / pause">▶</button>
     <button class="pbtn" id="pNext" title="Next">⏭</button>
@@ -453,16 +463,17 @@ DAY_MQ.addEventListener("change", () => applyTheme());
     </div>
     <div>
       <div class="art" id="npArt">💿</div>
-      <h2 id="npTitle"></h2>
+      <div class="np-title"><h2 id="npTitle"></h2>
+        <button class="pbtn heart" id="npLike" title="Add to Liked" aria-pressed="false" hidden>♡</button></div>
       <div class="who" id="npWho"></div>
       <input class="seek" id="npSeek" type="range" min="0" max="1000" value="0" aria-label="Seek">
       <div class="times"><span id="npCur">0:00</span><span id="npDur">0:00</span></div>
       <div class="ctl">
-        <button class="pbtn" id="npShuf" title="Shuffle" aria-pressed="false">🔀</button>
+        <button class="pbtn" id="npShuf" title="Shuffle" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 4.8c1.1 1.6 2.3 2.6 4.3 2.6H21"/><path d="M3 17h3.5c1.5 0 2.5-.6 3.4-1.6"/><path d="M14.1 8.6c.9-1 1.9-1.6 3.4-1.6H21"/><path d="m18 4 3 3-3 3"/><path d="m18 14 3 3-3 3"/></svg></button>
         <button class="pbtn" id="npPrev" title="Previous">⏮</button>
         <button class="pbtn big" id="npPlay" title="Play / pause">▶</button>
         <button class="pbtn" id="npNext" title="Next">⏭</button>
-        <button class="pbtn" id="npRepeat" title="Repeat: off" aria-pressed="false">🔁</button>
+        <button class="pbtn" id="npRepeat" title="Repeat: off" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></button>
       </div>
       <div class="vol">🔈<input id="npVol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">🔊</div>
     </div>
@@ -484,6 +495,8 @@ let NAV = 0;                 // bumped per navigation; stale async renders bail 
 let EDITING = null;          // playlist id that search results add to
 let PLAYLISTS = [];          // every playlist visible to the viewer
 let MINE = [];               // the viewer's own (editable) playlists
+// Line icons (they take the text colour, so they light up aqua when pressed like the rest).
+const ICON = {shuffle: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 4.8c1.1 1.6 2.3 2.6 4.3 2.6H21"/><path d="M3 17h3.5c1.5 0 2.5-.6 3.4-1.6"/><path d="M14.1 8.6c.9-1 1.9-1.6 3.4-1.6H21"/><path d="m18 4 3 3-3 3"/><path d="m18 14 3 3-3 3"/></svg>`, repeat: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>`, repeatOne: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/></svg>`};
 let ME = null;               // {username, lastfm_user} when logged in
 let LASTFM_OK = false;       // server has Last.fm API credentials
 let QUEUE = [];              // play queue of {rel_path,title,artist,album}
@@ -552,6 +565,7 @@ document.addEventListener("visibilitychange", checkLibrary);
 async function loadMe(){
   const r = await api("/api/auth/me");
   ME = r.user; LASTFM_OK = r.lastfm_available;
+  loadLiked();                                      // the player's ♥ for this viewer
   $("#filesTab").hidden = !ME?.owner;
   const themes = [["day","☀️ Day"],["night","🌙 Night"],["auto","🌓 Auto"]].map(([v,l]) =>
     `<button data-theme-pick="${v}" aria-pressed="${themePref()===v}">${l}</button>`).join("");
@@ -638,7 +652,7 @@ function play(tracks, i){
   setOrder(i);
   playAt(POS);
 }
-// Play with shuffle on from a random track — the "🔀 Shuffle" buttons.
+// Play with shuffle on from a random track — the "Shuffle" buttons.
 function shufflePlay(tracks){
   if(!tracks.length) return;
   setShuffle(true);
@@ -712,7 +726,7 @@ function setShuffle(on){
 }
 function repeatUI(){
   const b = $("#npRepeat");
-  b.textContent = REPEAT === "one" ? "🔂" : "🔁";
+  b.innerHTML = REPEAT === "one" ? ICON.repeatOne : ICON.repeat;
   b.title = `Repeat: ${REPEAT}`; b.setAttribute("aria-pressed", String(REPEAT !== "off"));
 }
 function cycleRepeat(){
@@ -743,9 +757,45 @@ function renderNow(){
     navigator.mediaSession.metadata = new MediaMetadata({title: t.title, artist: t.artist || "", album: t.album || "",
       artwork: [{src: new URL(artFor(t), location.href).href, sizes: "512x512"}]});
   }
-  renderQueue(); renderPlayState();
+  renderQueue(); renderPlayState(); renderLike();
   if($("#np").classList.contains("on")) npAbout(t);
 }
+// ♥ Liked: a song in the viewer's own "Liked" playlist (made on the first like).
+let LIKED = new Set(), LIKED_ID = null;
+async function loadLiked(){
+  if(!ME){ LIKED = new Set(); LIKED_ID = null; renderLike(); return; }
+  const r = await api("/api/liked").catch(()=>null);
+  if(r){ LIKED = new Set(r.rel_paths); LIKED_ID = r.playlist_id; }
+  renderLike();
+}
+function renderLike(){
+  const t = current(), on = !!(t && LIKED.has(t.rel_path));
+  for(const b of [$("#pLike"), $("#npLike")]){
+    b.hidden = !ME || !t;
+    b.setAttribute("aria-pressed", on);
+    b.textContent = on ? "♥\uFE0E" : "♡";
+    b.title = on ? "Remove from Liked" : "Add to Liked";
+  }
+}
+async function toggleLike(btn){
+  const t = current(); if(!t || !ME) return;
+  const like = !LIKED.has(t.rel_path);
+  like ? LIKED.add(t.rel_path) : LIKED.delete(t.rel_path);          // show it at once
+  renderLike();
+  if(like){ btn.classList.remove("beat"); void btn.offsetWidth; btn.classList.add("beat"); }   // not "pop": closePop() removes those
+  try {
+    const r = await post("/api/liked", {rel_path: t.rel_path, liked: like}, "PUT");
+    LIKED_ID = r.playlist_id ?? LIKED_ID;
+    toast(like ? `Added to ${plLink(LIKED_ID, "Liked")}` : `Removed from ${plLink(LIKED_ID, "Liked")}`, true);
+  } catch(e){
+    like ? LIKED.delete(t.rel_path) : LIKED.add(t.rel_path);
+    renderLike(); toast(e.message);
+  }
+}
+$("#pLike").onclick = e => toggleLike(e.currentTarget);
+$("#npLike").onclick = e => toggleLike(e.currentTarget);
+document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) loadLiked(); });
+
 function renderPlayState(){
   const on = OWNER && loaded() ? !$("#audio").paused : liveElsewhere();
   $("#pPlay").textContent = $("#npPlay").textContent = on ? "⏸" : "▶";
@@ -1647,7 +1697,7 @@ async function renderAlbum(folder){
         <div class="sub" style="margin:0">${esc(al.artist)}${al.genre?' · '+esc(al.genre):''} · ${tracks.length} tracks</div>
         <div class="bar">
           <button class="btn primary" id="playAll">▶ Play</button>
-          <button class="btn" id="shufAll">🔀 Shuffle</button>
+          <button class="btn" id="shufAll">${ICON.shuffle} Shuffle</button>
           <a class="btn" href="/download/album?folder=${encodeURIComponent(folder)}">⬇ Download album (.zip)</a>
           <button class="btn" data-add id="addAll" title="Play next, add to queue or to a playlist">⋯ More</button>
           ${ME ? `<button class="btn" id="findCover" hidden title="From the album's own files, else Deezer / iTunes">🔍 Find cover</button>` : ""}
@@ -1802,7 +1852,7 @@ async function renderPlaylist(pid){
         <div class="sub" style="margin:0">${pl.items.length} tracks · by <a data-link href="/user/${encodeURIComponent(pl.owner)}">${esc(pl.owner)}</a></div>
         <div class="bar">
           <button class="btn primary" id="playAll" ${playable.length?'':'disabled'}>▶ Play</button>
-          <button class="btn" id="shufAll" ${playable.length?'':'disabled'}>🔀 Shuffle</button>
+          <button class="btn" id="shufAll" ${playable.length?'':'disabled'}>${ICON.shuffle} Shuffle</button>
           <button class="btn" id="plQueue" ${playable.length?'':'disabled'} title="Play next or add to the queue">⋯ More</button>
           <a class="btn" href="/download/playlist/${pid}">⬇ Download (.zip)</a>
           ${mine ? `<button class="btn" id="edit">${editing?'✓ Adding from search':'✏️ Add songs via search'}</button>

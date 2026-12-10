@@ -355,3 +355,27 @@ def test_ipod_tab_icons_are_served(client):
     for n in ("music", "play", "pause", "blank"):
         r = client.get(f"/static/ipod-{n}.ico")
         assert r.status_code == 200 and r.content[:4] == b"\0\0\1\0", n
+
+
+def test_heart_likes_into_a_private_liked_playlist(client, other):
+    """The ♥ in the player: liking makes the viewer's private "Liked" playlist (an .m3u like any
+    other), unliking takes the song out; it's per user, and signed-out viewers have none."""
+    a, b = "0_POP/Charli XCX/BRAT (2025)/01 - 360.flac", "0_POP/Charli XCX/BRAT (2025)/02 - Club classics.flac"
+    assert client.get("/api/liked").json() == {"rel_paths": [], "playlist_id": None}
+    r = client.put("/api/liked", json={"rel_path": a, "liked": True}).json()
+    assert r["liked"] and r["playlist_id"]
+    client.put("/api/liked", json={"rel_path": b, "liked": True})
+    client.put("/api/liked", json={"rel_path": a, "liked": True})             # twice: still once
+    assert client.get("/api/liked").json() == {"rel_paths": [a, b], "playlist_id": r["playlist_id"]}
+    pl = client.get(f"/api/playlists/{r['playlist_id']}").json()
+    assert pl["name"] == "Liked" and not pl["is_public"]
+    assert (client.pls / "jimin" / "Liked.m3u").read_text().splitlines()[1:] == [a, b]
+
+    client.put("/api/liked", json={"rel_path": a, "liked": False})
+    assert client.get("/api/liked").json()["rel_paths"] == [b]
+    assert (client.pls / "jimin" / "Liked.m3u").read_text().splitlines()[1:] == [b]
+    assert client.put("/api/liked", json={"rel_path": "nope.flac", "liked": True}).status_code == 404
+
+    assert other.get("/api/liked").json() == {"rel_paths": [], "playlist_id": None}   # signed out
+    assert other.put("/api/liked", json={"rel_path": a, "liked": True}).status_code == 401
+    assert all(p["name"] != "Liked" for p in other.get("/api/playlists").json()["playlists"])

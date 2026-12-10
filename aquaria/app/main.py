@@ -365,6 +365,30 @@ def create_playlist(body: NewPlaylist, user: dict = Depends(require_user)):
     return playlists.get_playlist(conn, pid, user["id"])
 
 
+class Like(BaseModel):
+    rel_path: str
+    liked: bool
+
+
+@app.get("/api/liked")
+def get_liked(user: dict | None = Depends(current_user)):
+    """The viewer's liked tracks (the ♥ in the player): their "Liked" playlist."""
+    if not user:
+        return {"rel_paths": [], "playlist_id": None}
+    return {"rel_paths": playlists.liked_paths(conn, user["id"]),
+            "playlist_id": playlists.liked_playlist(conn, config.PLAYLIST_DIR, user["id"])}
+
+
+@app.put("/api/liked")
+def put_liked(body: Like, user: dict = Depends(require_user)):
+    with write_lock:
+        try:
+            pid = playlists.set_liked(conn, config.PLAYLIST_DIR, user["id"], body.rel_path, body.liked)
+        except KeyError:
+            raise HTTPException(404, "track not found")
+    return {"liked": body.liked, "playlist_id": pid}
+
+
 @app.get("/api/playlists/{playlist_id}")
 def get_playlist(playlist_id: int, user: dict | None = Depends(current_user)):
     pl = playlists.get_playlist(conn, playlist_id, _viewer_id(user))

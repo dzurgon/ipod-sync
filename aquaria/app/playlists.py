@@ -307,6 +307,43 @@ def add_tracks(conn, playlist_id: int, rel_paths: list[str]) -> int:
     return added
 
 
+# ── Liked: the ♥ in the player adds the song to the user's own "Liked" playlist ──
+
+LIKED = "Liked"
+
+
+def liked_playlist(conn, playlist_dir: Path, user_id: int, create: bool = False) -> int | None:
+    """The user's Liked playlist (made, private, on the first like when create)."""
+    r = conn.execute("SELECT id FROM playlists WHERE user_id=? AND LOWER(name)=LOWER(?)",
+                     (user_id, LIKED)).fetchone()
+    if r:
+        return r["id"]
+    return create_playlist(conn, playlist_dir, user_id, LIKED, is_public=False) if create else None
+
+
+def liked_paths(conn, user_id: int) -> list[str]:
+    return [r["rel_path"] for r in conn.execute("""
+        SELECT t.rel_path FROM playlists p
+        JOIN playlist_items i ON i.playlist_id = p.id JOIN tracks t ON t.id = i.track_id
+        WHERE p.user_id=? AND LOWER(p.name)=LOWER(?) ORDER BY i.position""", (user_id, LIKED))]
+
+
+def set_liked(conn, playlist_dir: Path, user_id: int, rel_path: str, liked: bool) -> int | None:
+    """Like (append to Liked) or unlike (remove from it) a track. Returns the playlist's id."""
+    t = conn.execute("SELECT id FROM tracks WHERE rel_path=?", (rel_path,)).fetchone()
+    if not t:
+        raise KeyError(rel_path)
+    pid = liked_playlist(conn, playlist_dir, user_id, create=liked)
+    if pid is None:
+        return None
+    if liked:
+        add_tracks(conn, pid, [rel_path])
+    elif conn.execute("DELETE FROM playlist_items WHERE playlist_id=? AND track_id=?", (pid, t["id"])).rowcount:
+        write_file(conn, pid)
+        conn.commit()
+    return pid
+
+
 def remove_item(conn, playlist_id: int, item_id: int) -> None:
     conn.execute("DELETE FROM playlist_items WHERE id=? AND playlist_id=?", (item_id, playlist_id))
     write_file(conn, playlist_id)
