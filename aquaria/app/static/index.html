@@ -1028,9 +1028,9 @@ function autoplayTip(){
 }
 
 // ── The tab icon is a little iPod showing what's happening ──────────────────
-// playing: the screen alternates ♪ and ▶ · paused: ⏸ · loading / buffering: a blank screen ·
-// nothing playing: ♪ (the site's icon). Icons are fetched once and swapped as data URLs.
-const FAV = {}, FAV_IDLE = "music";
+// playing: the screen alternates ♪ and ▶ every 2.5 s · paused: ⏸ · loading / buffering: a blank
+// screen · nothing playing: ♪ (the site's icon). Icons are fetched once and swapped as data URLs.
+const FAV = {}, FAV_IDLE = "music", FAV_FLIP_MS = 2500;
 let FAVSTATE = null, FAVT = null, FAVSHOWN = null;
 ["music", "play", "pause", "blank"].forEach(n=>{
   fetch(`/static/ipod-${n}.ico`).then(r=>r.ok ? r.blob() : null).then(b=>{
@@ -1048,7 +1048,7 @@ function setFav(state){
   FAVSTATE = state; clearInterval(FAVT); FAVT = null;
   if(state === "playing"){
     let flip = false; showFav("music");
-    FAVT = setInterval(()=>{ flip = !flip; showFav(flip ? "play" : "music"); }, 1000);
+    FAVT = setInterval(()=>{ flip = !flip; showFav(flip ? "play" : "music"); }, FAV_FLIP_MS);
   } else showFav({idle: FAV_IDLE, paused: "pause", loading: "blank"}[state]);
 }
 function favFromAudio(){
