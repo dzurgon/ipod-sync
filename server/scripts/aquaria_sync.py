@@ -21,6 +21,12 @@ environment (ipod-sync.sh sources /etc/ipod-sync/aquaria.env). Subcommands:
                                       FILE in place of --stage: the stage tree as `manifest` wrote
                                       it (syncing from another computer, mac/ipod-helper)
   manifest  --stage DIR               print the stage tree as JSON {path: [size, mtime]}
+  mirror    --manifest F --dest DIR --out DIR [--max-delete N] [--keep-audiobooks] [--dry-run]
+                                      syncing from a Mac: renames + deletions on the iPod, and the
+                                      copy list / times for rsync (FAT names and times read
+                                      differently there — see cmd_mirror)
+  settimes  --dest DIR --times FILE   after that copy: the times mirror worked out
+  dotclean  --mount M                 remove the ._ files macOS writes beside files on the iPod
   prune     --mount M --pushed FILE   delete playlists we pushed before that left the plan,
                                       and covers (<name>.jpg) we no longer push
                                       (never touches playlists made on the iPod)
@@ -54,10 +60,12 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import Counter
 from pathlib import Path
 
 URL = os.environ.get("AQUARIA_URL", "http://127.0.0.1:8337").rstrip("/")
@@ -201,12 +209,12 @@ def cmd_pull(a) -> int:
     except (OSError, ValueError):
         pushed = set()
     plan = api("GET", sig_path(a.sig) + "/plan")
-    known = {p["name"].casefold() for p in plan["playlists"]} | {n.casefold() for n in pushed}
+    known = {_nfc(p["name"]).casefold() for p in plan["playlists"]} | {_nfc(n).casefold() for n in pushed}
     n = 0
     files = [f for f in pdir.iterdir() if f.is_file() and f.suffix.lower() in (".m3u", ".m3u8")
              and not f.name.startswith("._")] if pdir.is_dir() else []
     for f in sorted(files):
-        if f.stem.casefold() in known:
+        if _nfc(f.stem).casefold() in known:
             continue
         lines = [l.strip() for l in f.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff").splitlines()
                  if l.strip() and not l.startswith("#")]
@@ -318,7 +326,13 @@ def cmd_relocate(a) -> int:
 MOVES: list[tuple[str, str]] = []           # dry run: the renames relocate would make
 
 
-def _fix_case(ls, dest: Path, dry: bool) -> dict[str, str]:
+def _nfc(s: str) -> str:
+    """macOS lists the iPod's names decomposed (e + combining accent), the server composed:
+    compare them in one form."""
+    return unicodedata.normalize("NFC", s)
+
+
+def _fix_case(ls, dest: Path, dry: bool, norm=lambda s: s) -> dict[str, str]:
     """Folders / files whose name changed only in capitalisation. FAT treats them as the same
     name, so rsync --delete would remove the old one and copy it all again; rename it in
     place instead (through a temporary name, as FAT needs). Returns {old path: new path}."""
@@ -326,17 +340,17 @@ def _fix_case(ls, dest: Path, dry: bool) -> dict[str, str]:
 
     def walk(srel: str, d: Path):
         entries = ls(srel)                           # the stage folder's {name: is a folder}
-        wanted = {n.casefold(): n for n in entries}
+        wanted = {norm(n).casefold(): n for n in entries}
         try:
             here = [c for c in d.iterdir()]
         except OSError:
             return
         rel = srel + "/" if srel else ""
         for c in here:
-            want = wanted.get(c.name.casefold())
+            want = wanted.get(norm(c.name).casefold())
             if want is None:
                 continue
-            if want != c.name:
+            if norm(want) != norm(c.name):
                 old_rel, new_rel = f"{rel}{c.name}", f"{rel}{want}"
                 if dry:
                     MOVES.append((old_rel, new_rel))
@@ -361,6 +375,169 @@ def _fix_case(ls, dest: Path, dry: bool) -> dict[str, str]:
     if out and not dry:
         print(f"  Fixed the capitalisation of {len(out)} file(s) on the iPod (renamed, not recopied).")
     return out
+
+
+# ── Syncing from a Mac (mac/ipod-helper) ─────────────────────────────────────────
+# There rsync can't decide what changed: macOS lists the iPod's names decomposed (so every
+# accented name looks new) and reads its file times as local time where the server reads UTC
+# (FAT stores no time zone, so everything the server copied looks hours off). `mirror` works
+# out the renames, deletions and copies itself; rsync then only copies the list it's given,
+# and `settimes` stamps the copies so the server, reading them as UTC, sees its own times.
+
+def _calibrate(pairs) -> dict[bool, int | None]:
+    """How far the iPod's file times read from the server's on this computer, learnt from files
+    both have (same size): a whole number of quarter hours, by season (daylight saving or not).
+    None for a season with no such file."""
+    seen: dict[bool, Counter] = {False: Counter(), True: Counter()}
+    for have_mt, want_mt in pairs:
+        d = have_mt - want_mt
+        q = round(d / 900) * 900
+        if q and abs(d - q) <= 2 and abs(q) <= 14 * 3600:
+            seen[bool(time.localtime(want_mt).tm_isdst)][q] += 1
+    return {dst: (c.most_common(1)[0][0] if c else None) for dst, c in seen.items()}
+
+
+def _junk(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return name == ".DS_Store" or name.startswith("._") or name.endswith(".tmp")
+
+
+def cmd_mirror(a) -> int:
+    """Make --dest match the plan (--manifest), the way the server's rsync --delete would:
+    renames first (moved / renamed / recased on the server: no recopy), then deletions, then
+    --out/copy.lst (NUL-separated server paths for rsync --files-from) and --out/times.json
+    ({path: mtime to set} for the copies, and for files whose time reads in this computer's
+    zone). Rockbox bookmarks (*.bmark) stay; so does 0_AUDIOBOOKS with --keep-audiobooks.
+    exit 25 (and nothing changed) when it would delete more than --max-delete files.
+    --dry-run: print what it would do, change nothing."""
+    dest, out = Path(a.dest), Path(a.out) if a.out else None
+    dry = a.dry_run
+    want, ls = _want(a)
+    recased = _fix_case(ls, dest, dry, norm=_nfc) if dest.is_dir() else {}
+    have = _tree(dest, follow=False) if dest.is_dir() else {}
+    if dry and recased:
+        have = {recased.get(k, k): v for k, v in have.items()}
+    key = lambda k: _nfc(k).casefold()                              # FAT: one name, any case/form
+    W = {key(k): k for k in want}
+    H = {key(k): k for k in have}
+    cal = _calibrate((have[H[x]][1], want[W[x]][1]) for x in W.keys() & H.keys()
+                     if have[H[x]][0] == want[W[x]][0])
+
+    def offset(mt: float) -> int:          # this computer's reading of a time the server wrote
+        o = cal[bool(time.localtime(mt).tm_isdst)]
+        return o if o is not None else -time.localtime(mt).tm_gmtoff
+
+    def same(h: tuple, w: tuple) -> bool:
+        return h[0] == w[0] and (abs(h[1] - w[1]) <= 2 or abs(h[1] - w[1] - offset(w[1])) <= 2)
+
+    def kept(rel: str) -> bool:
+        return rel.endswith(".bmark") or (a.keep_audiobooks and rel.startswith(AUDIOBOOKS + "/"))
+
+    # 1. Renames: a missing file whose bytes are already on the iPod under another name.
+    spare: dict[int, list[str]] = {}
+    for hk, rel in H.items():
+        if hk not in W and not kept(rel) and not _junk(rel):
+            spare.setdefault(have[rel][0], []).append(hk)
+    moves = []
+    for x in sorted(W.keys() - H.keys()):
+        w = want[W[x]]
+        cands = [c for c in spare.get(w[0], []) if same(have[H[c]], w)]
+        if len(cands) > 1:
+            cands = [c for c in cands if c.rsplit("/", 1)[-1] == x.rsplit("/", 1)[-1]]
+        if len(cands) == 1:
+            moves.append((H[cands[0]], W[x]))
+            spare[w[0]].remove(cands[0])
+    moved = {key(o): n for o, n in moves}
+    for o, n in moves:
+        have[n] = have.pop(o)
+    H = {key(k): k for k in have}
+
+    # 2. Copies (new, or different from the server's) and times to put right.
+    copy, times = [], {}
+    for x, rel in W.items():
+        w = want[rel]
+        h = have.get(H[x]) if x in H else None
+        if h is None or not same(h, w):
+            copy.append(rel)
+            times[rel] = w[1] + offset(w[1])
+        elif abs(h[1] - w[1] - offset(w[1])) > 2:                  # same file, time in our zone
+            times[rel] = w[1] + offset(w[1])
+    delete = [rel for hk, rel in H.items() if hk not in W and not kept(rel)]
+    real = [d for d in delete if not _junk(d)]
+
+    size = sum(want[r][0] for r in copy)
+    print(f"  {len(moves) + len(recased)} renamed, {len(copy)} to copy ({size / 1e9:.2f} GB), "
+          f"{len(real)} to delete, {len(times) - len(copy)} time(s) to correct")
+    print(f"SUMMARY renamed={len(moves) + len(recased)} copied={len(copy)} deleted={len(real)} copy_gb={size / 1e9:.2f}")
+    if len(real) > a.max_delete:
+        for d in sorted(real)[:20]:
+            print(f"   would delete {d}", file=sys.stderr)
+        print(f"  stopped: it would delete {len(real)} files (more than {a.max_delete})", file=sys.stderr)
+        return 25
+    if dry:
+        for o, n in moves[:50]:
+            print(f"   rename  {o}  ->  {n}")
+        for d in sorted(real)[:50]:
+            print(f"   delete  {d}")
+        return 0
+
+    for o, n in moves:
+        src, dst = dest / o, dest / n
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src.rename(dst)
+        except OSError as e:
+            print(f"  couldn't move {o}: {e}", file=sys.stderr)
+            copy.append(n); times[n] = want[n][1] + offset(want[n][1])
+    for d in delete:
+        try:
+            (dest / d).unlink()
+        except OSError as e:
+            print(f"  couldn't delete {d}: {e}", file=sys.stderr)
+    for d, _, _ in sorted(os.walk(dest), key=lambda t: -len(t[0])):   # tidy emptied folders
+        if Path(d) != dest:
+            try:
+                Path(d).rmdir()
+            except OSError:
+                pass
+    if moves:
+        print(f"  Moved {len(moves)} file(s) on the iPod to match renames on the server (no recopy).")
+    if delete:
+        print(f"  Deleted {len(delete)} file(s) no longer in the plan.")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "copy.lst").write_bytes(b"".join(r.encode() + b"\0" for r in sorted(copy)))
+    (out / "times.json").write_text(json.dumps(times))
+    return 0
+
+
+def cmd_settimes(a) -> int:
+    """After the copy: give each file in --times its time (see mirror)."""
+    dest, bad = Path(a.dest), 0
+    for rel, t in json.loads(Path(a.times).read_text()).items():
+        try:
+            os.utime(dest / rel, (t, t))
+        except OSError:
+            bad += 1
+    if bad:
+        print(f"  couldn't set the time of {bad} file(s); they'll be copied again next sync", file=sys.stderr)
+    return 0
+
+
+def cmd_dotclean(a) -> int:
+    """Delete the ._<name> files macOS leaves beside files it wrote on the iPod (Rockbox would
+    list ._song.flac as a song)."""
+    n = 0
+    for top in ("FLAC", "Playlists", STATE_DIR, ".rockbox"):
+        for d, dirs, files in os.walk(Path(a.mount) / top):
+            for f in files:
+                if f.startswith("._"):
+                    try:
+                        (Path(d) / f).unlink(); n += 1
+                    except OSError:
+                        pass
+    if n:
+        print(f"  removed {n} macOS ._ file(s)")
+    return 0
 
 
 def cmd_preview(a) -> int:
@@ -866,6 +1043,11 @@ def main() -> int:
         g.add_argument("--stage"); g.add_argument("--manifest")
     sub.choices["relocate"].add_argument("--dry-run", action="store_true")
     p = sub.add_parser("manifest"); p.add_argument("--stage", required=True)
+    p = sub.add_parser("mirror"); p.add_argument("--manifest", required=True); p.add_argument("--dest", required=True)
+    p.add_argument("--out", default=""); p.add_argument("--max-delete", type=int, default=200)
+    p.add_argument("--keep-audiobooks", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("settimes"); p.add_argument("--dest", required=True); p.add_argument("--times", required=True)
+    p = sub.add_parser("dotclean"); p.add_argument("--mount", required=True)
     p = sub.add_parser("plays"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
     p = sub.add_parser("seen"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
     p = sub.add_parser("pull"); p.add_argument("--mount", required=True); p.add_argument("--sig", required=True)
@@ -879,7 +1061,8 @@ def main() -> int:
     a = ap.parse_args()
     try:
         return {"identify": cmd_identify, "seen": cmd_seen, "pull": cmd_pull, "stage": cmd_stage,
-                "prune": cmd_prune, "relocate": cmd_relocate, "preview": cmd_preview, "manifest": cmd_manifest, "plays": cmd_plays,
+                "prune": cmd_prune, "relocate": cmd_relocate, "preview": cmd_preview, "manifest": cmd_manifest,
+                "mirror": cmd_mirror, "settimes": cmd_settimes, "dotclean": cmd_dotclean, "plays": cmd_plays,
                 "rockbox-db": cmd_rockbox_db, "report": cmd_report}[a.cmd](a)
     except Unreachable as e:
         print(f"Aquaria error: {e}", file=sys.stderr)

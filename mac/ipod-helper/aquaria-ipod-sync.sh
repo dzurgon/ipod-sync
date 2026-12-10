@@ -123,6 +123,7 @@ on_exit() {
   rm -rf "$WORK" "$LOCK"
 }
 trap on_exit EXIT
+trap 'exit 143' TERM INT HUP          # stopped: still clean up (on_exit)
 
 RSYNC=""
 for r in /opt/homebrew/bin/rsync /usr/local/bin/rsync; do
@@ -194,12 +195,17 @@ RQ "$REMOTE" stage "$SIG" 2>&1 | tee -a "$LOGFILE"
 STAGE="$(sed -n 's/^STAGE=//p' "$LOGFILE" | tail -n1)"
 [[ -n "$STAGE" ]] || die "The server didn't build a plan."
 SSH_E="ssh -S $CTL -o BatchMode=yes"
-"$RSYNC" -e "$SSH_E" --recursive --exclude='music/' --exclude='playlists/' "$HOST:$STAGE/" "$WORK/plan/" \
+"$RSYNC" -e "$SSH_E" --recursive --exclude='/music/' "$HOST:$STAGE/" "$WORK/plan/" \
   || die "Couldn't fetch the plan from the server."
+
+# macOS reads the iPod's names decomposed and its times in local time (the server: UTC), so
+# rsync can't tell what changed here: `mirror` decides (renames, deletions, the copy list).
+MIRROR=(--manifest "$WORK/plan/manifest.json" --dest "$IPOD_MUSIC_DIR" --max-delete "$IPOD_MAX_DELETE")
+[[ -f "$WORK/plan/keep-audiobooks" ]] && MIRROR+=(--keep-audiobooks)
 
 if [[ -n "$DRY_RUN" ]]; then
   section "DRY RUN — what a sync would do (nothing changed)"
-  "$PY" "$AQUARIA_SYNC" preview --manifest "$WORK/plan/manifest.json" --dest "$IPOD_MUSIC_DIR" 2>&1 | tee -a "$LOGFILE"
+  "$PY" "$AQUARIA_SYNC" mirror "${MIRROR[@]}" --dry-run 2>&1 | tee -a "$LOGFILE" || true
   if [[ -z "$PREVIEW" ]]; then
     SUMMARY="$(sed -n 's/^SUMMARY //p' "$LOGFILE" | tail -n1)"
     report --status dryrun --message "Dry run on $MAC_NAME: ${SUMMARY:-see $(basename "$LOGFILE")} — nothing changed"
@@ -210,44 +216,43 @@ if [[ -n "$DRY_RUN" ]]; then
   exit 0
 fi
 
-SKIPPED=0
-rsync_soft_fail() {
-  local code=$1
-  if [[ $code -eq 23 || $code -eq 24 ]]; then
-    SKIPPED="$(grep -c '^rsync: .*failed' "$LOGFILE" || true)"; SKIPPED="${SKIPPED:-1}"
-    warn "rsync finished with ${SKIPPED} file(s) not copied (code $code) — see the 'rsync:' lines above."
-  elif [[ $code -eq 25 ]]; then
-    die "rsync stopped: it would delete more than $IPOD_MAX_DELETE files from the iPod. If you just shrank what this iPod syncs, set IPOD_MAX_DELETE higher in $STATE/config.env for one sync."
-  else
-    die "rsync failed with code $code (connection dropped?) — plug the iPod in again to carry on."
-  fi
-}
-
 log "Source:      $HOST:$STAGE/music"
 log "Destination: $IPOD_MUSIC_DIR"
-# Albums renamed on the server: rename them on the iPod first, instead of deleting and recopying.
-"$PY" "$AQUARIA_SYNC" relocate --manifest "$WORK/plan/manifest.json" --dest "$IPOD_MUSIC_DIR" 2>&1 | tee -a "$LOGFILE"
-FILTERS=(--filter='P *.bmark')            # Rockbox bookmarks live beside the music
-[[ -f "$WORK/plan/keep-audiobooks" ]] && FILTERS+=(--filter='P /0_AUDIOBOOKS/***')
-PROGRESS=()
-[[ -t 1 ]] && PROGRESS=(--info=progress2)
-"$RSYNC" -e "$SSH_E" \
-  --recursive --copy-links --times --modify-window=2 \
-  --delete --max-delete="$IPOD_MAX_DELETE" \
-  "${FILTERS[@]}" \
-  --filter='-p .DS_Store' --filter='-p ._*' --filter='-p *.tmp' \
-  --exclude='.Spotlight-*' --exclude='.Trashes' \
-  --human-readable --stats ${PROGRESS[@]+"${PROGRESS[@]}"} \
-  --log-file="$LOGFILE" --log-file-format='%t [rsync] %o %f (%b bytes)' \
-  "$HOST:$STAGE/music/" "$IPOD_MUSIC_DIR/" \
-  2> >(tee -a "$LOGFILE" >&2) \
-  || rsync_soft_fail $?
+mrc=0
+"$PY" "$AQUARIA_SYNC" mirror "${MIRROR[@]}" --out "$WORK/mirror" 2>&1 | tee -a "$LOGFILE" || mrc=$?
+if (( mrc == 25 )); then
+  die "Stopped: the sync would delete more than $IPOD_MAX_DELETE files from the iPod. If you just shrank what this iPod syncs, set IPOD_MAX_DELETE higher in $STATE/config.env for one sync."
+elif (( mrc != 0 )); then
+  die "Working out what to copy failed (exit $mrc)."
+fi
+
+SKIPPED=0
+if [[ -s "$WORK/mirror/copy.lst" ]]; then
+  # The list is read where the files are (the server), in the server's own names.
+  R "cat > $STAGE/copy.lst" < "$WORK/mirror/copy.lst" || die "Couldn't send the copy list to the server."
+  PROGRESS=()
+  [[ -t 1 ]] && PROGRESS=(--info=progress2)
+  rrc=0
+  "$RSYNC" -e "$SSH_E" --iconv=UTF-8-MAC,UTF-8 \
+    --from0 --files-from=":$STAGE/copy.lst" --copy-links --whole-file --ignore-times \
+    --human-readable --stats ${PROGRESS[@]+"${PROGRESS[@]}"} \
+    --log-file="$LOGFILE" --log-file-format='%t [rsync] %o %f (%b bytes)' \
+    "$HOST:$STAGE/music/" "$IPOD_MUSIC_DIR/" \
+    2> >(tee -a "$LOGFILE" >&2) || rrc=$?
+  if [[ $rrc -eq 23 || $rrc -eq 24 ]]; then
+    SKIPPED="$(grep -c '^rsync: .*failed' "$LOGFILE" || true)"; SKIPPED="${SKIPPED:-1}"
+    warn "rsync finished with ${SKIPPED} file(s) not copied (code $rrc) — see the 'rsync:' lines above."
+  elif [[ $rrc -ne 0 ]]; then
+    die "rsync failed with code $rrc (connection dropped?) — plug the iPod in again to carry on."
+  fi
+fi
+"$PY" "$AQUARIA_SYNC" settimes --dest "$IPOD_MUSIC_DIR" --times "$WORK/mirror/times.json" 2>&1 | tee -a "$LOGFILE"
 log "Music sync complete."
 
 section "Syncing playlists"
-"$RSYNC" -e "$SSH_E" --recursive --checksum --human-readable \
+"$RSYNC" --recursive --checksum --human-readable \
   --log-file="$LOGFILE" --log-file-format='%t [playlists] %o %f' \
-  "$HOST:$STAGE/playlists/" "$IPOD_PLAYLIST_DIR/" | tee -a "$LOGFILE"
+  "$WORK/plan/playlists/" "$IPOD_PLAYLIST_DIR/" | tee -a "$LOGFILE"
 "$PY" "$AQUARIA_SYNC" prune --mount "$MOUNT" --pushed "$WORK/plan/pushed.json" 2>&1 | tee -a "$LOGFILE"
 cp "$WORK/plan/pushed.json" "$MOUNT/.aquaria/pushed.json"
 log "Playlist sync complete."
@@ -264,6 +269,8 @@ fi
 
 section "Scrobbling plays → Last.fm"
 "$PY" "$AQUARIA_SYNC" plays --mount "$MOUNT" --sig "$SIG" 2>&1 | tee -a "$LOGFILE"
+
+"$PY" "$AQUARIA_SYNC" dotclean --mount "$MOUNT" 2>&1 | tee -a "$LOGFILE"   # macOS's ._ files
 
 section "Sync complete"
 if (( SKIPPED )); then
