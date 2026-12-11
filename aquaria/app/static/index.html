@@ -73,15 +73,16 @@ DAY_MQ.addEventListener("change", () => applyTheme());
     background:var(--backdrop) fixed;
   }
   a{color:var(--aqua)}
-  .wrap{max-width:1180px;margin:0 auto;padding:26px 16px 120px}
+  .wrap{max-width:1180px;margin:0 auto;padding:12px 16px 120px}
   h1 a.home{color:inherit;text-decoration:none}
-  h1{font-weight:700;letter-spacing:.3px;margin:0 0 2px;font-size:26px;
-     text-shadow:0 2px 18px var(--shadow)}
+  h1{font-weight:700;letter-spacing:.3px;margin:0;font-size:20px;text-shadow:0 2px 18px var(--shadow);white-space:nowrap}
+  h1 a.home{display:flex;align-items:center;gap:8px}
+  h1 a.home img{width:28px;height:28px;border-radius:7px;image-rendering:pixelated}
   h2{margin:0 0 4px;font-size:20px}
   .sub{color:var(--ink-dim);font-size:13px;margin-bottom:22px}
 
   /* Header + account */
-  .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+  .top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px}
   .acct{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
   .acct .me{color:var(--ink);text-decoration:none;font-weight:600}
   .acct .me:hover{color:var(--aqua)}
@@ -125,20 +126,28 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .avatar{width:96px;height:96px;border-radius:50%;background:var(--thumb-bg);
           border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:700;flex-shrink:0}
   .settings{display:grid;gap:14px;margin-top:12px}
+  /* Profile */
+  .prof-head{display:flex;align-items:center;gap:14px;margin-bottom:16px}
+  .prof-head .avatar{width:60px;height:60px;font-size:26px}
+  .prof-head .info{min-width:0}
+  .prof-head h2{margin:0}
+  .prof-head .sub{margin:0}
+  .prof-fm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:13px}
+  .prof-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+  .prof-grid .card{margin:0}
+  .prof-grid .card .list{margin:0}
+  .prof-grid .sub{margin-bottom:0}
+  #nucos{grid-column:1/-1} #nucos:empty{display:none}
+  .card-h{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px}
+  .card-h h3{margin:0;font-size:12px;letter-spacing:1.4px;text-transform:uppercase;color:var(--aqua-dim);font-weight:600}
+  .card-h a{font-size:13px}
   .settings > div > b{display:block;font-size:12px;color:var(--ink-dim);font-weight:600;margin-bottom:6px}
 
-  /* Users row */
-  .users{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
-  a.user{color:inherit;text-decoration:none}
-  .user{background:var(--glass);border:1px solid var(--line);border-radius:16px;
-        padding:12px 16px;min-width:150px;backdrop-filter:blur(8px)}
-  .user.active{border-color:var(--aqua);box-shadow:0 0 0 1px var(--aqua),0 8px 30px rgba(111,242,228,.18)}
-  .user .name{font-weight:600}
-  .user .ipods{font-size:11px;color:var(--ink-dim);margin-top:3px}
-
   /* Tabs */
-  .tabs{display:flex;gap:6px;margin-bottom:18px;flex-wrap:wrap}
-  .tab{padding:8px 16px;border-radius:20px;cursor:pointer;font-size:13px;
+  .tabs{display:flex;gap:6px;margin-bottom:12px;align-items:center;overflow-x:auto;scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs .stats{margin-left:auto;padding-left:10px;font-size:12px;color:var(--ink-dim);white-space:nowrap}
+  .tab{padding:6px 14px;white-space:nowrap;border-radius:20px;cursor:pointer;font-size:13px;
        border:1px solid var(--line);background:var(--glass);color:var(--ink-dim);transition:.15s}
   .tab:hover{color:var(--ink)}
   .tab.active{background:var(--aqua);color:var(--on-aqua);font-weight:600;border-color:var(--aqua)}
@@ -297,7 +306,7 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   }
 
   /* Header search */
-  .search-box{flex:1;max-width:420px;min-width:200px;position:relative;align-self:center}
+  .search-box{flex:1;max-width:460px;min-width:0;position:relative;align-self:center}
   .search-box input{width:100%;padding-left:34px}
   .search-box::before{content:"";position:absolute;left:11px;top:50%;transform:translateY(-50%);width:14px;height:14px;opacity:.7;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-4-4'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-4-4'/%3E%3C/svg%3E") center/contain no-repeat}
   .editing{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--glass-strong);border:1px solid var(--aqua);
@@ -336,6 +345,12 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .pop .new{color:var(--aqua);border-top:1px solid var(--line);margin-top:4px}
 
   @media (max-width:600px){
+    .top{flex-wrap:wrap;gap:8px}
+    .top .search-box{order:3;flex-basis:100%;max-width:none}
+    .tabs .stats{display:none}
+    .tabs{gap:4px} .tab{padding:5px 11px}
+    .panel{padding:14px;border-radius:16px}
+    .wrap{padding-left:10px;padding-right:10px}
     .head .thumb{width:110px}
     .row .r-genre{display:none}
   }
@@ -426,14 +441,11 @@ DAY_MQ.addEventListener("change", () => applyTheme());
 <body>
 <div class="wrap">
   <div class="top">
-    <div><h1><a class="home" data-link href="/library">Aquaria Music Manager</a></h1>
-      <div class="sub" id="stats">loading library…</div></div>
+    <h1><a class="home" data-link href="/library"><img src="/static/icon-192.png" alt="">Aquaria</a></h1>
     <div class="search-box"><input class="text" id="q" type="search" placeholder="Search songs, albums, artists…  ( / )"
       autocomplete="off" aria-label="Search"></div>
     <div class="acct" id="acct"></div>
   </div>
-
-  <div class="users" id="users"></div>
 
   <div class="tabs">
     <a class="tab" data-link data-tab="activity" href="/activity">Activity</a>
@@ -441,6 +453,7 @@ DAY_MQ.addEventListener("change", () => applyTheme());
     <a class="tab" data-link data-tab="playlists" href="/playlists">Playlists</a>
     <a class="tab" data-link data-tab="library" href="/library">Library</a>
     <a class="tab" data-link data-tab="files" href="/files" id="filesTab" hidden>Files</a>
+    <span class="stats" id="stats"></span>
   </div>
 
   <div class="panel" id="panel"></div>
@@ -602,8 +615,8 @@ const plLink = (id, name) => `<a class="pl-link" data-link href="/playlist/${id}
 
 async function loadStats(){
   const s = await api("/api/stats");
-  $("#stats").textContent =
-    `${s.tracks} tracks · ${s.albums} albums · ${s.artists} artists · ${s.genres} genres`;
+  $("#stats").textContent = `${s.tracks.toLocaleString()} tracks · ${s.albums.toLocaleString()} albums`;
+  $("#stats").title = `${s.tracks} tracks · ${s.albums} albums · ${s.artists} artists · ${s.genres} genres`;
   return s;
 }
 
@@ -621,7 +634,7 @@ async function checkLibrary(){
   const busy = UPLOADING || document.querySelector(".modal") || (el && el.closest("#panel") && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
   if(LIVE_PAGES.has(head) && busy) return;              // try again next time
   LIBV = s.version;
-  $("#stats").textContent = `${s.tracks} tracks · ${s.albums} albums · ${s.artists} artists · ${s.genres} genres`;
+  $("#stats").textContent = `${s.tracks.toLocaleString()} tracks · ${s.albums.toLocaleString()} albums`;
   if(!LIVE_PAGES.has(head)) return;
   const y = window.scrollY;
   IMGV = Date.now(); TREE = null;
@@ -674,16 +687,7 @@ document.addEventListener("keydown", e => { if(e.key === "Escape") $("#menu")?.c
 // After login/logout: reload who-am-I, the user row and playlists, then redraw the page.
 async function refreshSession(){
   EDITING = null;
-  await loadMe(); await Promise.all([loadUsers(), loadPlaylists()]); route();
-}
-
-async function loadUsers(){
-  const {users} = await api("/api/users");
-  $("#users").innerHTML = users.filter(u=>u.claimed).map(u=>`
-    <a class="user ${ME && ME.username===u.username ? 'active':''}" data-link href="/user/${encodeURIComponent(u.username)}">
-      <div class="name">${esc(u.username)}</div>
-      <div class="ipods">${u.n_public} public playlist${u.n_public===1?'':'s'} · ${u.n_ipods} iPod${u.n_ipods===1?'':'s'}</div>
-    </a>`).join("");
+  await loadMe(); await loadPlaylists(); route();
 }
 
 async function loadPlaylists(){
@@ -1984,7 +1988,7 @@ async function renderPlaylist(pid){
   $("#vis").onclick = async ()=>{
     await api(`/api/playlists/${pid}`, {method:"PATCH", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({is_public: !pl.is_public})});
-    toast(pl.is_public ? "Now private — only you can see it" : "Now public"); loadUsers(); renderPlaylist(pid); };
+    toast(pl.is_public ? "Now private — only you can see it" : "Now public"); renderPlaylist(pid); };
   $("#del").onclick = async ()=>{
     if(!confirm(`Delete playlist “${pl.name}”? (The .m3u is kept as .m3u.deleted)`)) return;
     await post(`/api/playlists/${pid}`, null, "DELETE"); if(EDITING===pid) EDITING=null;
@@ -2050,8 +2054,8 @@ async function renderNucos(){
     : s.status === "ok" ? "Connected" : esc(s.error || s.status);
   const bf = s.backfill || {};
   $("#nucos").innerHTML = `
-    <div class="sec-h">nucOS · Listening</div>
-    <div class="card">
+    <section class="card">
+      <div class="card-h"><h3>nucOS · Listening</h3></div>
       <div class="bar" style="align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px">
         <span class="${st}">${label}</span>
         <button class="btn" id="nucTest" ${s.configured?'':'disabled'}>Test connection</button>
@@ -2072,7 +2076,7 @@ async function renderNucos(){
       ${(s.rejected||[]).length ? `<details style="margin-top:8px"><summary class="sub" style="cursor:pointer;margin:0">
          ${s.rejected.length} item(s) nucOS rejected</summary><div class="list">${s.rejected.map(x=>
          `<div class="row"><div class="main"><code>${esc(x.id)}</code> <small>· ${esc(x.error)}</small></div></div>`).join("")}</div></details>` : ""}
-    </div>`;
+    </section>`;
   const msg = t => { const m = $("#nucMsg"); if(m) m.textContent = t; };
   $("#nucTest") && ($("#nucTest").onclick = async e=>{
     e.currentTarget.disabled = true;
@@ -2103,27 +2107,30 @@ async function renderUser(name){
                            : `<span class="sub" style="margin:0">Last.fm isn't configured on this server.</span>`)
     : "";
   $("#panel").innerHTML = `
-    <div class="head" style="align-items:center">
+    <div class="prof-head">
       <div class="avatar">${esc(u.username[0].toUpperCase())}</div>
       <div class="info">
         <h2>${esc(u.username)}${u.is_me ? ` <span class="pill">you</span>` : ""}</h2>
-        <div class="sub" style="margin:0">${u.claimed ? `Member since ${new Date(u.member_since*1000).toLocaleDateString()}` : "Unclaimed account — sign up with this name to claim it"}</div>
-        <div class="bar" style="align-items:center">${fm}</div>
+        <div class="sub">${u.claimed ? `Member since ${new Date(u.member_since*1000).toLocaleDateString()}` : "Unclaimed account — sign up with this name to claim it"}</div>
+        ${fm ? `<div class="prof-fm">${fm}</div>` : ""}
       </div>
     </div>
-    <div class="sec-h">iPods</div>
-    ${u.ipods.length ? `<div class="list">${u.ipods.map(i=>`<div class="row"><div class="main">${I("ipod")} ${esc(i.name)} <small>· last synced ${ago(i.last_sync)}</small></div></div>`).join("")}</div>`
-                     : `<div class="empty" style="padding:14px">No iPods linked.</div>`}
-    ${u.is_me ? `<a class="btn" data-link href="/ipod">Manage my iPods →</a>` : ""}
-    ${u.is_me ? `<div id="nucos"></div>` : ""}
-    ${u.is_me ? `<div class="sec-h">Library</div>
-      <div class="bar" style="align-items:center">
+    <div class="prof-grid">
+      <section class="card">
+        <div class="card-h"><h3>iPods</h3>${u.is_me ? `<a data-link href="/ipod">Manage</a>` : ""}</div>
+        ${u.ipods.length ? `<div class="list">${u.ipods.map(i=>`<div class="row"><div class="main">${I("ipod")} ${esc(i.name)} <small>· last synced ${ago(i.last_sync)}</small></div></div>`).join("")}</div>`
+                         : `<div class="sub">No iPods linked yet.</div>`}
+      </section>
+      ${u.is_me ? `<section class="card">
+        <div class="card-h"><h3>Library</h3></div>
         <button class="btn" id="rescan">${I("refresh")} Rescan library</button>
-        <span class="sub" style="margin:0" id="rescanMsg">Picks up music, artwork and playlist files changed on the server.</span>
-      </div>` : ""}
+        <div class="sub" style="margin:8px 0 0" id="rescanMsg">Picks up music, artwork and playlist files changed on the server.</div>
+      </section>` : ""}
+      ${u.is_me ? `<div id="nucos"></div>` : ""}
+    </div>
     <div class="sec-h">${u.is_me ? "Your playlists" : "Public playlists"}</div>
     ${u.playlists.length ? `<div class="list">${u.playlists.map(p=>plRow({...p, is_mine:true, owner:u.username})).join("")}</div>`
-                         : `<div class="empty" style="padding:14px">None yet.</div>`}`;
+                         : `<div class="sub">None yet.</div>`}`;
   if(u.is_me) renderNucos();
   if(u.is_me) $("#rescan").onclick = async e=>{
     const b = e.currentTarget; b.disabled = true; b.innerHTML = I("clock") + " Scanning…";
@@ -2254,7 +2261,7 @@ async function renderIpods(){
   document.querySelectorAll("[data-link-sig]").forEach(f=>f.onsubmit = async e=>{
     e.preventDefault();
     try { await post("/api/ipods", {signature: f.dataset.linkSig, name: f.name.value});
-          toast("Linked — it'll sync with these settings next time it connects"); loadUsers(); renderIpods(); }
+          toast("Linked — it'll sync with these settings next time it connects"); renderIpods(); }
     catch(err){ toast(err.message); }
   });
   document.querySelectorAll("[data-ipod]").forEach(c=>{
@@ -2281,7 +2288,7 @@ async function renderIpods(){
     };
     c.querySelector("[data-unlink]").onclick = async ()=>{
       if(!confirm("Unlink this iPod? It stops syncing until someone links it again.")) return;
-      await post(`/api/ipods/${id}`, null, "DELETE"); loadUsers(); renderIpods(); };
+      await post(`/api/ipods/${id}`, null, "DELETE"); renderIpods(); };
   });
   pollIpodStatus(nav);
 }
@@ -2895,14 +2902,14 @@ function wireSearch(){
 (async ()=>{
   await loadMe();
   restorePlayer();
-  loadUsers(); loadPlaylists();
+  loadPlaylists();
   const s = await loadStats();
   LIBV = s.version;
   route();
   // First boot: the server indexes in the background — poll until tracks appear.
   if(!s.tracks){
     const iv = setInterval(async()=>{ const s2 = await loadStats();
-      if(s2.tracks){ clearInterval(iv); loadUsers(); loadPlaylists(); route(); } }, 3000);
+      if(s2.tracks){ clearInterval(iv); loadPlaylists(); route(); } }, 3000);
   }
 })();
 </script>
