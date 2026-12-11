@@ -250,17 +250,20 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   @media (max-width:600px){ .player .time,.player .opt{display:none} }
 
   /* Now Playing (full screen) */
-  .np{position:fixed;inset:0;z-index:40;display:none;overflow:auto;color:var(--ink);background:var(--surface)}
+  .np{position:fixed;inset:0;z-index:40;display:none;overflow-x:hidden;overflow-y:auto;color:var(--ink);background:var(--surface)}
   .np.on{display:block}
-  .np .bg{position:fixed;inset:-40px;background-size:cover;background-position:center;filter:blur(40px) saturate(1.3);
-          opacity:.45;transform:scale(1.1)}
+  /* the blurred art behind it all: clipped to the screen, so it never widens the page on a phone */
+  .np .bg{position:fixed;inset:0;overflow:hidden;pointer-events:none}
+  .np .bg::before{content:"";position:absolute;inset:-60px;background-image:inherit;background-size:cover;
+          background-position:center;filter:blur(40px) saturate(1.3);opacity:.45}
   .np .inner{position:relative;max-width:980px;margin:0 auto;padding:18px 20px 40px;display:grid;
              grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:36px;align-items:start}
   .np .topbar{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center}
   .np .art{width:100%;aspect-ratio:1;border-radius:16px;overflow:hidden;background:var(--thumb-bg);
            box-shadow:0 24px 60px var(--shadow);display:flex;align-items:center;justify-content:center;font-size:90px}
   .np .art img{width:100%;height:100%;object-fit:cover}
-  .np h2{font-size:26px;margin:18px 0 4px}
+  .np h2{font-size:26px;margin:18px 0 4px;overflow-wrap:anywhere}
+  .np .who,.np .about{overflow-wrap:anywhere}
   .np .np-title{display:flex;align-items:center;gap:10px}
   .np .np-title h2{flex:1;min-width:0}
   .np .np-title .heart{margin-top:14px;width:44px;height:44px;font-size:24px}
@@ -286,7 +289,7 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .np .queue .row.cur{background:var(--glass-strong)}
   /* Portrait phones: the art yields to the controls, so title, seek bar and buttons fit on one screen. */
   @media (max-width:760px){
-    .np .inner{grid-template-columns:1fr;gap:14px;padding:12px 18px 32px}
+    .np .inner{grid-template-columns:minmax(0,1fr);gap:14px;padding:12px 18px 32px}   /* long song names can't widen it */
     .np .art{width:min(72vw, 40vh, 340px);margin:6px auto 0;font-size:60px}
     .np h2{font-size:22px;margin-top:14px}
     .np .seek{margin-top:14px}
