@@ -258,3 +258,16 @@ def test_history_from_a_fast_clock_is_corrected_against_when_it_was_collected(cl
         "history": [f"{clock_local - 5400}:200000:201000:/FLAC/{rel}"], "tz": "America/Chicago",
         "history_collected_at": collected + 3600}).json()
     assert again["recorded"] == 0
+
+
+def test_history_links_plays_back_to_library_songs(client, nuc):
+    """History (/api/plays): newest first, each play with the library song it was, paged by `before`."""
+    rel = track(client, "sulky")
+    client.post("/api/me/scrobble", json={"rel_path": rel, "started": 1_700_000_000, "duration": 201, "heard": 190})
+    client.post("/api/me/scrobble", json={"rel_path": track(client, "360"), "started": 1_700_000_500,
+                                           "duration": 201, "heard": 190})
+    plays_ = client.get("/api/plays").json()["plays"]
+    assert [p["title"] for p in plays_][:2] == ["360", "sulky baby"]
+    assert plays_[1]["track"]["rel_path"] == rel
+    older = client.get(f"/api/plays?before={plays_[0]['ts']}").json()["plays"]
+    assert older[0]["track"]["rel_path"] == rel

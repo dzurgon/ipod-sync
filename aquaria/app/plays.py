@@ -123,10 +123,25 @@ def known_near(conn, user_id: int, artist: str, title: str, ts: int,
         (user_id, ts - window, ts + window, artist, title)).fetchone() is not None
 
 
-def recent(conn, user_id: int, limit: int = 50) -> list[dict]:
-    return [dict(r) for r in conn.execute(
+def recent(conn, user_id: int, limit: int = 50, before: int | None = None) -> list[dict]:
+    """The latest plays, newest first, each with `track`: the library song it was (matched on
+    artist + title, preferring the same album), so History can play it again — or None."""
+    rows = [dict(r) for r in conn.execute(
         "SELECT id, ts, at, seconds, artist, title, album, device FROM plays "
-        "WHERE user_id=? ORDER BY ts DESC LIMIT ?", (user_id, limit))]
+        "WHERE user_id=? AND ts < ? ORDER BY ts DESC LIMIT ?",
+        (user_id, before if before else 2**62, limit))]
+    from .indexer import norm_key
+    seen: dict[tuple, dict | None] = {}
+    for r in rows:
+        k = (norm_key(r["artist"]), r["title"], norm_key(r["album"]))
+        if k not in seen:
+            t = conn.execute(
+                "SELECT rel_path, title, artist, album, year, genre, ext, disc_no, track_no FROM tracks "
+                "WHERE artist_key=? AND lower(title)=lower(?) ORDER BY (album_key=?) DESC, rel_path LIMIT 1",
+                k).fetchone()
+            seen[k] = dict(t) if t else None
+        r["track"] = seen[k]
+    return rows
 
 
 # ---------------------------------------------------------------- Last.fm backfill

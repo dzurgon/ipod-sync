@@ -263,8 +263,15 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .np.on{display:block}
   /* the blurred art behind it all: clipped to the screen, so it never widens the page on a phone */
   .np .bg{position:fixed;inset:0;overflow:hidden;pointer-events:none}
-  .np .bg::before{content:"";position:absolute;inset:-60px;background-image:inherit;background-size:cover;
+  .np .bg::before{content:"";position:absolute;inset:-60px;background-image:var(--np-art, none);background-size:cover;
           background-position:center;filter:blur(40px) saturate(1.3);opacity:.45}
+  /* a scrim over the art, denser further down where the queue and About text sit */
+  .np .bg::after{content:"";position:absolute;inset:0;
+          background:linear-gradient(to bottom, color-mix(in srgb, var(--surface) 25%, transparent) 0%,
+                                                color-mix(in srgb, var(--surface) 45%, transparent) 45%,
+                                                color-mix(in srgb, var(--surface) 72%, transparent) 100%)}
+  .np .queue{background:color-mix(in srgb, var(--surface) 55%, transparent);border-radius:16px;padding:12px;
+             backdrop-filter:blur(6px)}
   .np .inner{position:relative;max-width:980px;margin:0 auto;padding:18px 20px 40px;display:grid;
              grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:36px;align-items:start}
   .np .topbar{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center}
@@ -343,6 +350,10 @@ DAY_MQ.addEventListener("change", () => applyTheme());
   .pop div{padding:7px 10px;border-radius:8px;cursor:pointer;font-size:13px}
   .pop div:hover{background:var(--glass-strong)}
   .pop .new{color:var(--aqua);border-top:1px solid var(--line);margin-top:4px}
+  .pop .danger{color:var(--err-ink)}
+  .row.hist .when{width:62px;text-align:left;font-size:12px;color:var(--ink-dim);font-variant-numeric:tabular-nums;flex-shrink:0}
+  .row.hist .dev{color:var(--ink-dim);font-size:11px;white-space:nowrap;flex-shrink:0}
+  @media (max-width:600px){ .row.hist .dev{display:none} .row.hist .when{width:52px} }
 
   @media (max-width:600px){
     .top{flex-wrap:wrap;gap:8px}
@@ -452,6 +463,7 @@ DAY_MQ.addEventListener("change", () => applyTheme());
     <a class="tab" data-link data-tab="ipod" href="/ipod">My iPod</a>
     <a class="tab" data-link data-tab="playlists" href="/playlists">Playlists</a>
     <a class="tab" data-link data-tab="library" href="/library">Library</a>
+    <a class="tab" data-link data-tab="history" href="/history">History</a>
     <a class="tab" data-link data-tab="files" href="/files" id="filesTab" hidden>Files</a>
     <span class="stats" id="stats"></span>
   </div>
@@ -829,7 +841,7 @@ function renderNow(){
   $("#pTitle").textContent = t.title;
   $("#pWho").textContent = [t.artist, t.album].filter(Boolean).join(" · ");
   $("#npArt").innerHTML = `<img src="${artFor(t)}" alt="" onerror="this.parentNode.innerHTML=I('disc','thin')">`;
-  $("#npBg").style.backgroundImage = `url("${artFor(t)}")`;
+  $("#npBg").style.setProperty("--np-art", `url("${artFor(t)}")`);
   $("#npTitle").textContent = t.title;
   const folder = albumOf(t);
   $("#npWho").innerHTML = `${t.artist ? `<a data-link href="/artist/${encodeURIComponent(t.artist)}">${esc(t.artist)}</a>` : ""}
@@ -1010,6 +1022,8 @@ if("mediaSession" in navigator){
   const ms = navigator.mediaSession;
   ms.setActionHandler("play", togglePlay); ms.setActionHandler("pause", togglePlay);
   ms.setActionHandler("nexttrack", ()=>next()); ms.setActionHandler("previoustrack", prev);
+  for(const a of ["seekbackward", "seekforward"]) try { ms.setActionHandler(a, null); } catch(_){}
+  try { ms.setActionHandler("seekto", d=>{ const el = $("#audio"); if(isFinite(d.seekTime)) el.currentTime = d.seekTime; }); } catch(_){}
 }
 
 
@@ -1243,11 +1257,14 @@ function showAddPop(btn, payload, tracks=null, opts={}){
   closePop();
   const q = tracks && tracks.length && opts.queue !== false;
   const one = tracks && tracks.length === 1 ? tracks[0] : null;
+  const extra = opts.extra || [];
   const pop = document.createElement("div"); pop.className = "pop";
   pop.innerHTML = (q ? `<div data-act="play">${I("play")} Play${one ? "" : " all"}</div>
       <div data-act="next">${I("next")} Play next</div><div data-act="queue">${I("queue")} Add to queue</div>` : "") +
     (one && opts.album !== false ? `<div data-act="album">${I("disc")} Go to album</div>` : "") +
-    (ME ? `<div class="grp" style="cursor:default;font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--aqua-dim)">Add to playlist</div>` +
+    (one ? `<div data-act="download">${I("download")} Download</div>` : "") +
+    extra.map((x, i)=>`<div data-x="${i}"${x.danger ? ' class="danger"' : ""}>${x.label}</div>`).join("") +
+    (!payload ? "" : ME ? `<div class="grp" style="cursor:default;font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--aqua-dim)">Add to playlist</div>` +
           MINE.map(p=>`<div data-pid="${p.id}">${esc(p.name)}</div>`).join("") + `<div class="new">+ New playlist…</div>`
         : `<div data-act="login">Log in to add to a playlist</div>`);
   document.body.appendChild(pop);
@@ -1258,9 +1275,14 @@ function showAddPop(btn, payload, tracks=null, opts={}){
   pop.style.left = Math.max(8, Math.min(r.right - 220, innerWidth - 236)) + "px";
   pop.style.maxHeight = "70vh"; pop.style.overflow = "auto"; pop.style.zIndex = 60;
   pop.onclick = async e=>{
-    const d = e.target.closest("div[data-act],div[data-pid],div.new"); if(!d) return;
+    const d = e.target.closest("div[data-act],div[data-pid],div[data-x],div.new"); if(!d) return;
     closePop();
+    if(d.dataset.x) return extra[+d.dataset.x].run();
     const act = d.dataset.act;
+    if(act === "download"){
+      const a = Object.assign(document.createElement("a"), {href: `/download/track/${enc(one.rel_path)}`, download: ""});
+      document.body.appendChild(a); a.click(); a.remove(); return;
+    }
     if(act === "play") return play(tracks, 0);
     if(act === "next" || act === "queue") return enqueue(tracks, act === "next");
     if(act === "album"){ closeNP(); return go(`/album/${enc(albumOf(one))}?track=${encodeURIComponent(one.rel_path)}`); }
@@ -1797,8 +1819,7 @@ async function renderAlbum(folder){
         <button class="btn icon hoverplay" data-play="${i}" title="Play">${I("play")}</button>
         <div class="main">${esc(t.title)} <small>· ${esc((t.ext||'').toUpperCase())}</small></div>
         <div class="acts">
-          <a class="btn icon" href="/download/track/${enc(t.rel_path)}" title="Download">${I("download")}</a>
-          <button class="btn icon" data-add="${i}" title="Play next, add to queue or to a playlist">${I("more")}</button>
+          <button class="btn icon" data-add="${i}" title="More: queue, playlists, download">${I("more")}</button>
         </div>
       </div>`).join("")}</div>`;
   setTitle(`${al.album} — ${al.artist}`);
@@ -1957,10 +1978,7 @@ async function renderPlaylist(pid){
           ? `${esc(it.title)} <small>· ${esc(it.artist)} — ${esc(it.album)}</small>`
           : `<small title="not found in library">${I("warn")} ${esc(it.raw_line)}</small>`}</div>
         <div class="acts">
-          ${it.rel_path?`<button class="btn icon" data-add="${esc(it.rel_path)}" title="Play next, add to queue or another playlist">${I("more")}</button>`:''}
-          ${mine ? `<button class="btn icon" data-mv="${it.item_id}:-1" title="Move up">${I("up")}</button>
-          <button class="btn icon" data-mv="${it.item_id}:1" title="Move down">${I("down")}</button>
-          <button class="btn icon danger" data-rm="${it.item_id}" title="Remove">${I("close")}</button>` : ""}
+          ${it.rel_path || mine ? `<button class="btn icon" data-add="${i}" title="More: queue, playlists, reorder, remove">${I("more")}</button>` : ""}
         </div>
       </div>`).join("")}</div>`
     : `<div class="empty">Empty${mine ? " — click “Add songs via search”, or use " + I("more") + " on any album or song." : "."}</div>`}`;
@@ -1968,8 +1986,14 @@ async function renderPlaylist(pid){
   $("#playAll").onclick = ()=>play(playable, 0);
   $("#plQueue").onclick = e=>{ e.stopPropagation();
     showAddPop(e.currentTarget, {rel_paths: playable.map(t=>t.rel_path)}, playable, {album:false}); };
+  const plDo = async (path, method, body) => { await post(`/api/playlists/${pid}/items/${path}`, body, method); renderPlaylist(pid); };
   document.querySelectorAll(".row [data-add]").forEach(b=>b.onclick=e=>{ e.stopPropagation();
-    const t = playable.find(x=>x.rel_path===b.dataset.add); showAddPop(b, {rel_paths:[t.rel_path]}, [t]); });
+    const i = +b.dataset.add, it = pl.items[i], t = it.rel_path ? playable.find(x=>x.rel_path===it.rel_path) : null;
+    const extra = !mine ? [] : [
+      ...(i > 0 ? [{label: `${I("up")} Move up`, run: ()=>plDo(`${it.item_id}/move`, "POST", {delta:-1})}] : []),
+      ...(i < pl.items.length - 1 ? [{label: `${I("down")} Move down`, run: ()=>plDo(`${it.item_id}/move`, "POST", {delta:1})}] : []),
+      {label: `${I("close")} Remove from this playlist`, danger: true, run: ()=>plDo(it.item_id, "DELETE")}];
+    showAddPop(b, t ? {rel_paths:[t.rel_path]} : null, t ? [t] : null, {extra}); });
   $("#shufAll").onclick = ()=>shufflePlay(playable);
   document.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>
     play(playable, playable.findIndex(t=>t.rel_path===b.dataset.play)));
@@ -1993,11 +2017,6 @@ async function renderPlaylist(pid){
     if(!confirm(`Delete playlist “${pl.name}”? (The .m3u is kept as .m3u.deleted)`)) return;
     await post(`/api/playlists/${pid}`, null, "DELETE"); if(EDITING===pid) EDITING=null;
     toast("Playlist deleted"); go("/playlists", true); };
-  document.querySelectorAll("[data-rm]").forEach(b=>b.onclick=async()=>{
-    await post(`/api/playlists/${pid}/items/${b.dataset.rm}`, null, "DELETE"); renderPlaylist(pid); });
-  document.querySelectorAll("[data-mv]").forEach(b=>b.onclick=async()=>{
-    const [iid, d] = b.dataset.mv.split(":");
-    await post(`/api/playlists/${pid}/items/${iid}/move`, {delta:+d}); renderPlaylist(pid); });
 }
 
 // ── Accounts: login / signup / profiles ─────────────────────────────────────
@@ -2324,6 +2343,51 @@ function addedAlbums(d){
     ${more > 0 ? `<div class="sub" style="margin:4px 0 0">…and ${more} more album${more===1?"":"s"}</div>` : ""}</div>`;
 }
 
+// ── History: what you've listened to — here (once half-played), on the iPod (after a sync) and
+// on Last.fm (backfill) — newest first, by day. Songs still in the library can be played again.
+let HIST = [];
+const DEVICE = {web: ["headphones", "Web"], ipod: ["ipod", "iPod"], lastfm: ["external", "Last.fm"]};
+function histDay(ts){
+  const d = new Date(ts*1000), now = new Date();
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+  return days === 0 ? "Today" : days === 1 ? "Yesterday"
+    : d.toLocaleDateString(undefined, {weekday:"long", month:"short", day:"numeric",
+                                       year: d.getFullYear() === now.getFullYear() ? undefined : "numeric"});
+}
+async function renderHistory(more=false){
+  setTitle("History");
+  if(!ME) return loginPrompt("see what you've played");
+  const nav = NAV;
+  const before = more && HIST.length ? `&before=${HIST[HIST.length-1].ts}` : "";
+  const {plays} = await api(`/api/plays?limit=200${before}`);
+  if(nav !== NAV) return;
+  HIST = more ? HIST.concat(plays) : plays;
+  let lastDay = null;
+  const rows = HIST.map((p, i)=>{
+    const day = histDay(p.ts), head = day !== lastDay ? `<div class="sec-h">${day}</div>` : "";
+    lastDay = day;
+    const [ic, dev] = DEVICE[p.device] || ["notes", p.device];
+    const time = new Date(p.ts*1000).toLocaleTimeString(undefined, {hour:"numeric", minute:"2-digit"});
+    return head + `<div class="row hist"${p.track ? ` data-rel="${esc(p.track.rel_path)}"` : ""}>
+      <div class="num when">${time}</div>
+      ${p.track ? `<button class="btn icon hoverplay" data-hplay="${i}" title="Play">${I("play")}</button>`
+                : `<span class="btn icon hoverplay" aria-hidden="true" style="visibility:hidden">${I("play")}</span>`}
+      <div class="main">${esc(p.title)} <small>· ${esc(p.artist)}${p.album ? ` — ${esc(p.album)}` : ""}</small></div>
+      <small class="dev" title="Played ${p.device === "lastfm" ? "(from Last.fm)" : "on " + dev}">${I(ic)} ${dev}</small>
+      <div class="acts">${p.track ? `<button class="btn icon" data-add="${i}" title="More: queue, playlists, download">${I("more")}</button>` : ""}</div>
+    </div>`;
+  }).join("");
+  $("#panel").innerHTML = `<h2>History</h2>
+    <div class="sub">Songs you've played here (once half-heard), on your iPod (after it syncs) and from Last.fm.</div>
+    ${HIST.length ? `<div class="list tracks">${rows}</div>
+      ${plays.length === 200 ? `<button class="btn" id="histMore" style="margin-top:12px">Show older</button>` : ""}`
+      : `<div class="empty">Nothing played yet.</div>`}`;
+  document.querySelectorAll("[data-hplay]").forEach(b=>b.onclick=()=>play([HIST[+b.dataset.hplay].track], 0));
+  document.querySelectorAll(".row [data-add]").forEach(b=>b.onclick=e=>{ e.stopPropagation();
+    const t = HIST[+b.dataset.add].track; showAddPop(b, {rel_paths:[t.rel_path]}, [t]); });
+  $("#histMore") && ($("#histMore").onclick = ()=>renderHistory(true));
+}
+
 async function renderActivity(){
   setTitle("Activity");
   if(!ME) return loginPrompt("see your iPod activity");
@@ -2400,7 +2464,7 @@ window.addEventListener("popstate", route);
 
 const TAB_OF = {library:"library", artists:"library", albums:"library", artist:"library",
                 album:"library", playlists:"playlists", playlist:"playlists",
-                activity:"activity", ipod:"ipod", files:"files"};
+                activity:"activity", ipod:"ipod", files:"files", history:"history"};
 // (user / users / login / signup pages don't belong to a tab)
 
 // ── Tabs remember where you left them (per window) ──────────────────────────
@@ -2408,7 +2472,7 @@ const TAB_OF = {library:"library", artists:"library", albums:"library", artist:"
 // position. Files, opened for the first time in a window, starts at your spot in the library
 // (the folder or album you were looking at, an artist's own folder). Clicking the tab you're
 // already on goes to that tab's start.
-const TAB_HOME = {library:"/library", playlists:"/playlists", activity:"/activity", ipod:"/ipod", files:"/files"};
+const TAB_HOME = {library:"/library", playlists:"/playlists", activity:"/activity", ipod:"/ipod", files:"/files", history:"/history"};
 const SCROLL = new Map();                 // page URL -> scrollY, remembered on the way out
 const tabMemo = (t, v) => { try {
   return v === undefined ? sessionStorage.getItem("aquaria.tab." + t) : sessionStorage.setItem("aquaria.tab." + t, v);
@@ -2452,6 +2516,7 @@ function route(){
     case "playlists": return renderPlaylists();
     case "playlist":  return renderPlaylist(+rest[0]);
     case "activity":  return renderActivity();
+    case "history":   return renderHistory();
     case "ipod":      return renderIpods();
     case "user":      return renderUser(rest.join("/"));
     case "users":     return renderUsers();

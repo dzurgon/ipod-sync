@@ -636,8 +636,10 @@ def nucos_backfill(body: Backfill, user: dict = Depends(require_user)):
 
 
 @app.get("/api/plays")
-def my_plays(limit: int = 50, user: dict = Depends(require_user)):
-    return {"plays": plays.recent(conn, user["id"], max(1, min(limit, 500)))}
+def my_plays(limit: int = 50, before: int | None = None, user: dict = Depends(require_user)):
+    """History: the viewer's plays (web player, iPod, Last.fm backfill), newest first; `before`
+    (a play's ts) pages back."""
+    return {"plays": plays.recent(conn, user["id"], max(1, min(limit, 500)), before)}
 
 
 # ── Moving / renaming library folders ─────────────────────────────────────────
@@ -763,7 +765,7 @@ def index():
 # Page URLs (/album/<folder>, /artist/<name>, /user/<name>, /playlist/<id>, …) are
 # routed client-side; the server answers each with the same single-page app.
 PAGES = ("library", "artists", "albums", "artist", "album", "playlists", "playlist",
-         "activity", "ipod", "user", "users", "login", "signup", "search", "files")
+         "activity", "ipod", "user", "users", "login", "signup", "search", "files", "history")
 for _page in PAGES:
     app.add_api_route(f"/{_page}", index, response_class=HTMLResponse, include_in_schema=False)
     app.add_api_route(f"/{_page}/{{rest:path}}", index, response_class=HTMLResponse,
